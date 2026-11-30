@@ -26,6 +26,11 @@ _Nothing yet._
 - Read-scope API keys may now send `POST` to `/api/mcp` only. The tools they can
   call there are read-only; every other non-GET request is still refused.
 
+### Security
+
+- `follow-redirects` raised to 1.16.3 (GHSA-mrwp-f3q8-3g9p: custom credential
+  headers could follow a cross-site redirect).
+
 ---
 
 ## [0.9.1] — 2026-10-29
