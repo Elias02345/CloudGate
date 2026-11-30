@@ -11,6 +11,7 @@
 
 import type { Request, RequestHandler } from 'express';
 import rateLimit from 'express-rate-limit';
+import { isInternalCall } from './internal-call.js';
 
 export const authLimiter: RequestHandler = rateLimit({
 	windowMs: 15 * 60 * 1000, // 15 minutes
@@ -58,8 +59,9 @@ export const apiKeyLimiter: RequestHandler = rateLimit({
 	windowMs: 60 * 1000,
 	standardHeaders: 'draft-7',
 	legacyHeaders: false,
-	// Only apply to API-key bearers — skip everything else.
-	skip: (req: Request) => !req.apiKey,
+	// Only apply to API-key bearers — skip everything else. An MCP tool call was
+	// already counted when it arrived; its internal REST calls are not again.
+	skip: (req: Request) => !req.apiKey || isInternalCall(req),
 	limit: (req: Request) => (req.apiKey?.scope === 'read' ? 120 : 60),
 	keyGenerator: (req: Request) => (req.apiKey ? `key:${req.apiKey.id}` : (req.ip ?? 'anon')),
 	message: { error: 'API key rate limit exceeded', code: 'RATE_LIMITED' },

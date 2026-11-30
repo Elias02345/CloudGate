@@ -63,7 +63,10 @@
     "created_title": "Save this key — it won't be shown again",
     "shown_once_warning": "This is the only time you will see this key. Copy it now and store it securely. CloudGate cannot show it again.",
     "prefix_label": "Prefix (visible in DB + logs)",
-    "usage_hint": "Use as a Bearer token in the Authorization header:"
+    "usage_hint": "Use as a Bearer token in the Authorization header:",
+    "mcp_title": "Agent access (MCP)",
+    "mcp_intro": "Hermes Agent and other MCP clients can monitor and manage CloudGate. Create a key, store it as CLOUDGATE_API_KEY in ~/.hermes/.env and add this to ~/.hermes/config.yaml. Other clients need the same URL and Bearer header.",
+    "mcp_scope_hint": "A read key only monitors. An admin key can also publish, change and delete hosts and restart tunnels."
   },
   "api_docs": {
     "download_spec": "Download OpenAPI 3.1 (JSON)",

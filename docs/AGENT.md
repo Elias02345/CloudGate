@@ -43,7 +43,11 @@ yourself — issue them via the WebUI.
 **Scopes.**
 - `admin` — full read + write. Equivalent to a logged-in admin user.
 - `read` — GET / HEAD / OPTIONS only. Any non-GET request returns
-  `403 INSUFFICIENT_SCOPE`.
+  `403 INSUFFICIENT_SCOPE`. The one exception is `POST /api/mcp`, where a read
+  key can only call read tools.
+
+**Using an MCP client** (Hermes Agent and others)? Connect it to `/api/mcp`
+instead of scripting the REST calls below — see [`MCP.md`](MCP.md).
 
 **Rate limits per key.**
 - admin: 60 req / minute / key

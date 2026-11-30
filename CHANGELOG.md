@@ -9,6 +9,25 @@ _Nothing yet._
 
 ---
 
+## [0.10.0] — 2026-11-30
+
+### Added
+
+- Native MCP server at `/api/mcp` (Streamable HTTP), so Hermes Agent and other
+  MCP clients can monitor and manage CloudGate. Authentication uses the existing
+  API keys: a `read` key only monitors (status overview, hosts, diagnostics,
+  tunnel logs, audit log), an `admin` key can also publish, change and delete
+  hosts and restart tunnels. Writes appear in the audit log as `mcp.<tool>`.
+  Setup: [`docs/MCP.md`](docs/MCP.md).
+- The API keys page shows the MCP endpoint with a ready-to-paste Hermes config.
+
+### Changed
+
+- Read-scope API keys may now send `POST` to `/api/mcp` only. The tools they can
+  call there are read-only; every other non-GET request is still refused.
+
+---
+
 ## [0.9.1] — 2026-10-29
 
 ### Fixed
