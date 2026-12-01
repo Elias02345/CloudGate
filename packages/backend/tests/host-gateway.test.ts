@@ -276,15 +276,15 @@ describe('host auth TOTP', () => {
 	const pw = 'a%20brand%20new%20long%20password';
 
 	it('requires a fresh code and accepts each code once', async () => {
-		const { authenticator } = await import('otplib');
+		const { generateSecret, generateSync } = await import('otplib');
 		const { getDb } = await import('../src/db/db.js');
 		const { saveHostAuth } = await import('../src/services/host-auth.js');
 		const row = await getDb()('host_auth').first();
 
-		const secret = authenticator.generateSecret();
+		const secret = generateSecret();
 		await saveHostAuth(row.host_id, {
 			username: 'alice',
-			totp: { secret, code: authenticator.generate(secret) },
+			totp: { secret, code: generateSync({ secret }) },
 		});
 		// Setup consumed the current step; rewind so the same step can be used once at login.
 		await getDb()('host_auth')
@@ -297,7 +297,7 @@ describe('host auth TOTP', () => {
 		const noCode = await call('POST', '/__cg_auth/login', { body: `username=alice&password=${pw}&next=%2F` });
 		expect(noCode.status).toBe(401);
 
-		const code = authenticator.generate(secret);
+		const code = generateSync({ secret });
 		const ok = await call('POST', '/__cg_auth/login', {
 			body: `username=alice&password=${pw}&totp=${code}&next=%2F`,
 		});

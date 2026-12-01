@@ -24,7 +24,7 @@ import {
 	upsertCnameRecord,
 	upsertSrvRecord,
 } from './cloudflare-client.js';
-import { type ZoneRecord, verifyDns } from './dns-verify.js';
+import { verifyDns, type ZoneRecord } from './dns-verify.js';
 import { publish } from './events.js';
 import { removeHostConfig, writeHostConfig } from './nginx-config.js';
 import { getProvider } from './tunnel-providers/index.js';
@@ -222,7 +222,7 @@ async function writeDnsForEdge(host: HostRow, edge: ProviderEdgeEndpoint): Promi
 async function loadZoneToken(cfZoneId: number): Promise<{ token: string; zone_id: string }> {
 	const knex = getDb();
 	const zoneRow = await knex<{ zone_id: string; cloudflare_account_id: number }>('cf_zones')
-		.where({ id: cfZoneId })
+		.where('id', cfZoneId)
 		.first();
 	if (!zoneRow) throw new Error('zone not found');
 
@@ -364,7 +364,7 @@ async function verifyDnsAndProbe(hostId: number, host: HostRow, expectedCnameTar
  */
 async function setMetaWarning(hostId: number, warning: string | null): Promise<void> {
 	const knex = getDb();
-	const row = await knex<{ meta: string | null }>('proxy_hosts').where({ id: hostId }).select('meta').first();
+	const row = await knex<{ meta: string | null }>('proxy_hosts').where('id', hostId).select('meta').first();
 	let meta: Record<string, unknown> = {};
 	try {
 		meta = JSON.parse(row?.meta || '{}');

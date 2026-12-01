@@ -30,7 +30,7 @@ import {
 	useUpdateStatus,
 } from '../api/updates.js';
 import { useConfirm } from '../components/ConfirmProvider.js';
-import { UpdateProgressModal, shouldShowModalForStatus } from '../components/UpdateProgressModal.js';
+import { shouldShowModalForStatus, UpdateProgressModal } from '../components/UpdateProgressModal.js';
 
 function stateColor(s: UpdateStatus['state']): string {
 	switch (s) {

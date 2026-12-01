@@ -15,10 +15,12 @@ import helmet from 'helmet';
 // pino-http exports a CJS function; the TS namespace-as-default makes it look non-callable.
 // biome-ignore lint/suspicious/noExplicitAny: CJS/ESM interop with pino-http
 import pinoHttpDefault from 'pino-http';
+
 // biome-ignore lint/suspicious/noExplicitAny: see above
 const pinoHttp: (opts?: any) => RequestHandler = pinoHttpDefault as any;
+
 import { runBootstrap } from './bootstrap.js';
-import { VERSION, getConfig } from './config.js';
+import { getConfig, VERSION } from './config.js';
 import { closeDb } from './db/db.js';
 import { childLogger, installFatalHandlers, logger } from './logger.js';
 import { looksLikeApiKey, tryApiKey } from './middleware/api-key.js';
@@ -36,8 +38,8 @@ import { cloudflareRouter } from './routes/cloudflare.js';
 import { eventsRouter } from './routes/events.js';
 import { healthRouter } from './routes/health.js';
 import { hostAuthRouter } from './routes/host-auth.js';
-import { hostsBulkRouter } from './routes/hosts-bulk.js';
 import { hostsRouter } from './routes/hosts.js';
+import { hostsBulkRouter } from './routes/hosts-bulk.js';
 import { mcpRouter } from './routes/mcp.js';
 import { openapiRouter } from './routes/openapi.js';
 import { playitRouter } from './routes/playit.js';

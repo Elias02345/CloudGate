@@ -19,7 +19,7 @@
  * single-host route would. A weaker schema here is a second front door.
  */
 
-import { HostProtocolSchema, PathPrefixRegex, isValidForwardHost } from '@cloudgate/shared';
+import { HostProtocolSchema, isValidForwardHost, PathPrefixRegex } from '@cloudgate/shared';
 import { Router, type Router as RouterType } from 'express';
 import { z } from 'zod';
 import { getDb } from '../db/db.js';

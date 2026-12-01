@@ -274,7 +274,7 @@ export class CloudflaredProvider implements TunnelProvider {
 	private async recordError(tunnelDbId: number, errorOrNull: string | null): Promise<void> {
 		const knex = getDb();
 		const row = await knex<{ provider_meta: string | null }>('tunnels')
-			.where({ id: tunnelDbId })
+			.where('id', tunnelDbId)
 			.select('provider_meta')
 			.first();
 		let meta: Record<string, unknown> = {};

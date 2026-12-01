@@ -269,7 +269,7 @@ export async function buildContext(tunnelRow: {
 	// is overwhelmingly caused by silently-dropped ingress entries; the
 	// per-row reason makes the diagnostic obvious.
 	const allRows = await knex<HostRow>('proxy_hosts')
-		.where({ tunnel_id: tunnelRow.id })
+		.where('tunnel_id', tunnelRow.id)
 		.select(...cols);
 
 	const included: HostRow[] = [];

@@ -64,6 +64,7 @@ export function Cloudy({ pose = 'idle', facing = 'right', size = 64, sign, class
 	const unmirrorBox = facing === 'left' ? unmirrorHtml : undefined;
 
 	return (
+		// biome-ignore lint/a11y/noSvgWithoutTitle: titled when labelled, aria-hidden otherwise
 		<svg
 			className={className ? `cg-cloudy ${className}` : 'cg-cloudy'}
 			data-pose={pose}

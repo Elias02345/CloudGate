@@ -28,13 +28,13 @@ import { childLogger } from '../logger.js';
 import { requireAuth, requirePasswordSet } from '../middleware/auth.js';
 import { confirmAndExecAction, dispatchTool, getTool, listTools } from '../services/ai-tools.js';
 import { record } from '../services/audit.js';
+import { type ChatResponse, chat, type LlmMessage, testConnection } from '../services/llm.js';
 import {
 	buildSystemPrompt,
 	getLlmApiKey,
 	getLlmSettings,
 	updateLlmSettings,
 } from '../services/llm-settings.js';
-import { type ChatResponse, type LlmMessage, chat, testConnection } from '../services/llm.js';
 
 const log = childLogger('routes:ai');
 export const aiRouter: RouterType = Router();

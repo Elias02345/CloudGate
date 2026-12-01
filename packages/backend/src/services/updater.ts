@@ -23,7 +23,7 @@ import { createWriteStream, existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { VERSION, dataPath, getConfig } from '../config.js';
+import { dataPath, getConfig, VERSION } from '../config.js';
 import { getDb } from '../db/db.js';
 import { childLogger } from '../logger.js';
 import { record } from './audit.js';

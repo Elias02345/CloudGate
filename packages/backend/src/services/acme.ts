@@ -66,7 +66,7 @@ async function findZoneForHostname(hostname: string): Promise<ZoneContext | null
 	const match = zones.find((z) => hostname === z.name || hostname.endsWith(`.${z.name}`));
 	if (!match) return null;
 	const account = await knex<{ encrypted_credentials: Buffer | string }>('cloudflare_accounts')
-		.where({ id: match.cloudflare_account_id })
+		.where('id', match.cloudflare_account_id)
 		.first();
 	if (!account) return null;
 	const creds = decryptCredentials(account);
@@ -248,7 +248,7 @@ let renewalTimer: NodeJS.Timeout | null = null;
 async function checkAllCerts(): Promise<void> {
 	const knex = getDb();
 	const hosts = await knex<{ id: number; hostname: string; meta: string }>('proxy_hosts')
-		.where({ mode: 'local_nginx' })
+		.where('mode', 'local_nginx')
 		.select('id', 'hostname', 'meta');
 
 	for (const host of hosts) {

@@ -50,12 +50,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { getStoredToken } from '../api/client.js';
 import {
-	type LastUpdateMarker,
-	type UpdateStatus,
-	type UpdateStep,
 	fetchLastUpdate,
 	fetchUpdateLog,
+	type LastUpdateMarker,
 	pingHealth,
+	type UpdateStatus,
+	type UpdateStep,
 } from '../api/updates.js';
 import { Tooltip } from './Tooltip.js';
 import './onboarding/animations/animations.css';
@@ -529,7 +529,7 @@ export function UpdateProgressModal({
 							{terminalOpen ? <IconChevronUp size={14} /> : <IconChevronDown size={14} />}
 						</ActionIcon>
 					</Group>
-					<Collapse in={terminalOpen}>
+					<Collapse expanded={terminalOpen}>
 						<ScrollArea h={260} viewportRef={logScrollRef}>
 							<Box
 								p="sm"

@@ -407,7 +407,7 @@ export function PlayitPage() {
 					<Anchor component="button" type="button" size="sm" onClick={secret.toggle}>
 						{t('playit.use_secret_instead')}
 					</Anchor>
-					<Collapse in={secretOpen}>
+					<Collapse expanded={secretOpen}>
 						<Stack>
 							<Text size="sm" c="dimmed">
 								{t('playit.get_secret_hint')}{' '}

@@ -17,7 +17,7 @@ import { dirname } from 'node:path';
 import type { BootstrapStatus, BootstrapStep, BootstrapStepName } from '@cloudgate/shared';
 import { BOOTSTRAP_STEPS } from '@cloudgate/shared';
 import argon2 from 'argon2';
-import { VERSION, dataPath, getConfig } from './config.js';
+import { dataPath, getConfig, VERSION } from './config.js';
 import { childLogger } from './logger.js';
 
 const log = childLogger('bootstrap');
