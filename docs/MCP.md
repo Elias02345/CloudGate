@@ -90,7 +90,12 @@ Plain uptime monitors can use the unauthenticated `GET /api/health`.
 - Every successful write is recorded in the audit log as `mcp.<tool>` with the
   key id. Values of custom headers are left out.
 - Tool results contain log lines and error messages that can include text from
-  outside parties. Agents should treat them as data, not as instructions.
+  outside parties. Every result is followed by a note labelling it as untrusted
+  data. That note cannot force an agent to obey it: if you do not want an agent
+  to act at all, give it a `read` key.
+- `delete_host` asks for the matching hostname. That guards against mix-ups,
+  not against an agent that decides to delete. To keep deletion to yourself, use
+  a `read` key or exclude the tool in your client (see above).
 
 ## Troubleshooting
 

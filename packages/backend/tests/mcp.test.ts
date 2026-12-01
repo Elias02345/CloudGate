@@ -146,6 +146,13 @@ describe('scopes', () => {
 });
 
 describe('tools', () => {
+	it('labels every result, errors included, as untrusted data', async () => {
+		for (const params of [{ name: 'list_hosts' }, { name: 'get_host', arguments: { id: 9999 } }]) {
+			const { result } = await rpc('tools/call', params);
+			expect(result.content[1].text).toContain('untrusted data');
+		}
+	});
+
 	it('creates, reports, disables and deletes a host through the REST rules', async () => {
 		const created = await call('create_host', newHost);
 		expect(created.isError).toBe(false);
