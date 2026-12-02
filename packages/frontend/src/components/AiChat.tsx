@@ -45,10 +45,10 @@ import {
 import { ApiError } from '../api/client.js';
 import { MOBILE_QUERY } from '../layout.js';
 import { useConfirm } from './ConfirmProvider.js';
-import { Tooltip } from './Tooltip.js';
 import { Cloudy } from './cloudy/Cloudy.js';
 import { targetForTool } from './cloudy/targets.js';
 import { useCloudy } from './cloudy/useCloudy.js';
+import { Tooltip } from './Tooltip.js';
 
 /**
  * App-level mount point — renders the FAB conditionally on enabled state.

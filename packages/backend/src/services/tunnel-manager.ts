@@ -17,7 +17,7 @@ const log = childLogger('tunnel-manager');
 async function resolveProvider(tunnelDbId: number): Promise<{ providerName: TunnelProviderName }> {
 	const knex = getDb();
 	const row = await knex<{ provider: string | null }>('tunnels')
-		.where({ id: tunnelDbId })
+		.where('id', tunnelDbId)
 		.select('provider')
 		.first();
 	if (!row) throw new Error(`tunnel ${tunnelDbId} not found`);

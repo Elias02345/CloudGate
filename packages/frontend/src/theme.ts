@@ -2,7 +2,7 @@
  * CloudGate Mantine theme — brand colors + small UX defaults.
  */
 
-import { type MantineColorsTuple, createTheme } from '@mantine/core';
+import { createTheme, type MantineColorsTuple } from '@mantine/core';
 import { MOBILE_BREAKPOINT } from './layout.js';
 
 // CloudGate orange — accents on logo, primary buttons, badges
@@ -53,6 +53,11 @@ export const theme = createTheme({
 		TableScrollContainer: {
 			defaultProps: {
 				type: 'native',
+			},
+		},
+		Switch: {
+			defaultProps: {
+				withThumbIndicator: false,
 			},
 		},
 		Button: {

@@ -12,7 +12,7 @@
 # -----------------------------------------------------------------------------
 # Stage 1: builder
 # -----------------------------------------------------------------------------
-FROM node:22-bookworm-slim AS builder
+FROM node:26-trixie-slim AS builder
 
 WORKDIR /build
 
@@ -24,7 +24,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
-RUN corepack enable && corepack prepare pnpm@9.15.0 --activate
+# Node 25+ no longer ships corepack. Keep in step with "packageManager".
+RUN npm install -g pnpm@11.29.0
 
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml* tsconfig.base.json ./
 COPY packages/shared/package.json ./packages/shared/
@@ -39,18 +40,18 @@ COPY packages/ ./packages/
 
 RUN pnpm -r run build
 
-# Prune to production-only deps for runtime image (pnpm 9 syntax)
-RUN pnpm --filter @cloudgate/backend deploy --prod /deploy/backend && \
-    pnpm --filter @cloudgate/recovery-ui deploy --prod /deploy/recovery-ui
+# Prune to production-only deps for runtime image
+RUN pnpm --filter @cloudgate/backend deploy --legacy --prod /deploy/backend && \
+    pnpm --filter @cloudgate/recovery-ui deploy --legacy --prod /deploy/recovery-ui
 
 # -----------------------------------------------------------------------------
 # Stage 2: runtime
 # -----------------------------------------------------------------------------
-FROM debian:bookworm-slim AS runtime
+FROM debian:trixie-slim AS runtime
 
 
-ARG S6_OVERLAY_VERSION=3.2.0.0
-ARG CLOUDFLARED_VERSION=2026.10.5
+ARG S6_OVERLAY_VERSION=3.2.3.2
+ARG CLOUDFLARED_VERSION=2026.11.2
 ARG TARGETARCH
 
 # Install runtime deps
@@ -58,6 +59,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
     gnupg \
+    libatomic1 \
     nginx \
     sqlite3 \
     tini \
@@ -65,31 +67,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     procps \
  && rm -rf /var/lib/apt/lists/*
 
-# Install Node 22 runtime from the official NodeSource apt repository instead of
-# piping deb.nodesource.com's install script into bash as root. The GPG key is
-# still fetched over plain TLS (same trust root as before), but from here on
-# apt itself verifies the Release file's signature against that pinned keyring
-# for every package it installs — not just this one curl — instead of a shell
-# script executing unverified as root.
-# Key fingerprint (informational, checked manually against nodesource.com docs):
-#   6F71 F525 2828 41EE DAF8 51B4 2F59 B5F9 9B1B E0B4
-RUN set -eux; \
-    mkdir -p /etc/apt/keyrings; \
-    curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
-      | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg; \
-    chmod 644 /etc/apt/keyrings/nodesource.gpg; \
-    node_arch="$(dpkg --print-architecture)"; \
-    { \
-      echo "Types: deb"; \
-      echo "URIs: https://deb.nodesource.com/node_22.x"; \
-      echo "Suites: nodistro"; \
-      echo "Components: main"; \
-      echo "Architectures: ${node_arch}"; \
-      echo "Signed-By: /etc/apt/keyrings/nodesource.gpg"; \
-    } > /etc/apt/sources.list.d/nodesource.sources; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends nodejs; \
-    rm -rf /var/lib/apt/lists/*
+# Node runtime: the binary from the same official image the build used, so no
+# third-party apt repository and no second Node version to keep in step.
+# libatomic1 (installed above) is its only extra system dependency.
+COPY --from=builder /usr/local/bin/node /usr/local/bin/node
+RUN node --version
 
 # Install cloudflared (official .deb), pinned to an exact release tag (not
 # "latest", which is a moving target that makes the image unreproducible) and
@@ -98,14 +80,14 @@ RUN set -eux; \
 # fetch-and-compare here; the hash was obtained by downloading each arch's .deb
 # and hashing it directly:
 #   curl -fsSL -o cloudflared-linux-amd64.deb \
-#     https://github.com/cloudflare/cloudflared/releases/download/2026.10.5/cloudflared-linux-amd64.deb
+#     https://github.com/cloudflare/cloudflared/releases/download/2026.11.2/cloudflared-linux-amd64.deb
 #   sha256sum cloudflared-linux-amd64.deb
 # (repeated for cloudflared-linux-arm64.deb). Re-derive and update both hashes
 # whenever CLOUDFLARED_VERSION is bumped.
 RUN set -eux; \
     case "$TARGETARCH" in \
-      amd64) cf_arch="amd64"; cf_sha256="149d1ec4ac8e58bdbf08a41cc42347da9184d9fb4ef0df6528d75c90a85ac0ed" ;; \
-      arm64) cf_arch="arm64"; cf_sha256="361584f9c6a1af6f9c553011291494b72fb6c887841ce6735dc6df8b6e727e72" ;; \
+      amd64) cf_arch="amd64"; cf_sha256="420c785222100e1e6bf9f692aca24ce0971d7918f642c52cf8ad8b6af5b41d2d" ;; \
+      arm64) cf_arch="arm64"; cf_sha256="85bb532501cadec4bcbca2468004afbd0428f7c40d91b6065ad293ab73db6f91" ;; \
       *) echo "Unsupported arch $TARGETARCH"; exit 1 ;; \
     esac; \
     curl -fsSL -o /tmp/cloudflared.deb \
@@ -123,17 +105,17 @@ RUN set -eux; \
 # downloaded tarballs (and cross-checked against the published .sha256 files,
 # which matched):
 #   curl -fsSL -o s6-overlay-noarch.tar.xz \
-#     https://github.com/just-containers/s6-overlay/releases/download/v3.2.0.0/s6-overlay-noarch.tar.xz
+#     https://github.com/just-containers/s6-overlay/releases/download/v3.2.3.2/s6-overlay-noarch.tar.xz
 #   sha256sum s6-overlay-noarch.tar.xz
 # (repeated for s6-overlay-x86_64.tar.xz and s6-overlay-aarch64.tar.xz). Update
 # these hashes whenever S6_OVERLAY_VERSION is bumped.
 RUN set -eux; \
     case "$TARGETARCH" in \
-      amd64) s6_arch="x86_64"; s6_arch_sha256="ad982a801bd72757c7b1b53539a146cf715e640b4d8f0a6a671a3d1b560fe1e2" ;; \
-      arm64) s6_arch="aarch64"; s6_arch_sha256="868973e98210257bba725ff5b17aa092008c9a8e5174499e38ba611a8fc7e473" ;; \
+      amd64) s6_arch="x86_64"; s6_arch_sha256="e6befcc96a437a3831386ecfc51808c5d3e939dc5fe3c02ae9284599e8aa2408" ;; \
+      arm64) s6_arch="aarch64"; s6_arch_sha256="b17f17a82e7a515c682a91edaf2ffdabb73f891981b6c1fd712115693a2f8b4c" ;; \
       *) echo "Unsupported arch $TARGETARCH"; exit 1 ;; \
     esac; \
-    s6_noarch_sha256="4b0c0907e6762814c31850e0e6c6762c385571d4656eb8725852b0b1586713b6"; \
+    s6_noarch_sha256="5379750ed30a84bbd2e2dd74847ba6b5bd29cd0b2e3ea2ec58049b57eb2eda12"; \
     curl -fsSL -o /tmp/s6-noarch.tar.xz \
       "https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}/s6-overlay-noarch.tar.xz"; \
     curl -fsSL -o /tmp/s6-arch.tar.xz \

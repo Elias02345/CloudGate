@@ -110,7 +110,8 @@ export function decryptPlayitSecret(row: { encrypted_secret_key: Buffer | string
 export async function ensurePlayitTunnelRow(accountId: number, label: string): Promise<number> {
 	const knex = getDb();
 	const existing = await knex<{ id: number }>('tunnels')
-		.where({ provider: 'playit', playit_account_id: accountId })
+		.where('provider', 'playit')
+		.andWhere('playit_account_id', accountId)
 		.first('id');
 	if (existing) return existing.id;
 	const now = new Date().toISOString();

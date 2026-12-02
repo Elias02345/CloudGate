@@ -15,8 +15,8 @@
 import {
 	CreateProxyHostRequestSchema,
 	HostAdvancedOptionsSchema,
-	PathPrefixRegex,
 	isValidForwardHost,
+	PathPrefixRegex,
 } from '@cloudgate/shared';
 import { Router, type Router as RouterType } from 'express';
 import { z } from 'zod';
@@ -350,7 +350,7 @@ hostsRouter.put(
 			// the zone's name. Zone-hostname mismatch is the most common
 			// foot-shoot here.
 			if (input.cf_zone_id !== undefined && input.cf_zone_id !== null) {
-				const zone = await knex<{ name: string }>('cf_zones').where({ id: input.cf_zone_id }).first();
+				const zone = await knex<{ name: string }>('cf_zones').where('id', input.cf_zone_id).first();
 				if (!zone) {
 					res.status(400).json({ error: 'Target zone not found', code: 'BAD_REQUEST' });
 					return;
@@ -536,7 +536,7 @@ hostsRouter.get('/:id/verify-dns', requireAuth, requirePasswordSet, async (req, 
 		res.status(400).json({ error: 'host has no tunnel attached', code: 'BAD_REQUEST' });
 		return;
 	}
-	const tunnelRow = await knex<{ tunnel_id: string }>('tunnels').where({ id: row.tunnel_id }).first();
+	const tunnelRow = await knex<{ tunnel_id: string }>('tunnels').where('id', row.tunnel_id).first();
 	if (!tunnelRow) {
 		res.status(400).json({ error: 'tunnel not found', code: 'BAD_REQUEST' });
 		return;

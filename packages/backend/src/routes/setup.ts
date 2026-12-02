@@ -21,8 +21,8 @@ import { authLimiter } from '../middleware/rate-limit.js';
 import { record } from '../services/audit.js';
 import { issueAccessToken, publicUser } from '../services/auth.js';
 import { isPrivateNetworkRequest } from '../services/network-origin.js';
-import { PROCESS_STARTED_AT, computeSetupWindow } from '../services/setup-window.js';
-import { SetupError, createInitialAdmin } from '../services/setup.js';
+import { createInitialAdmin, SetupError } from '../services/setup.js';
+import { computeSetupWindow, PROCESS_STARTED_AT } from '../services/setup-window.js';
 
 const log = childLogger('routes:setup');
 export const setupRouter: RouterType = Router();

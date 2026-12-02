@@ -47,7 +47,8 @@ acmeRouter.post('/issue', requireAuth, requirePasswordSet, async (req, res) => {
 		tls_options: string;
 		meta: string;
 	}>('proxy_hosts')
-		.where({ hostname, mode: 'local_nginx' })
+		.where('hostname', hostname)
+		.andWhere('mode', 'local_nginx')
 		.first();
 	if (!host) {
 		res.status(404).json({ error: 'No local_nginx host with that hostname', code: 'NOT_FOUND' });

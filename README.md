@@ -90,6 +90,7 @@ Packages for **Unraid, TrueNAS, Umbrel and ZimaOS** are prepared in [`packaging/
 | Category | Capability |
 |---|---|
 | **Install** | One-liner installer for Ubuntu/LXC · Plain `docker run` · Multi-arch GHCR images · app-store packages pending review |
+| **AI agents** | Built-in [MCP server](docs/MCP.md) for monitoring and management (Hermes Agent and other clients) · read/admin API keys |
 | **Bootstrap** | Auto-generated encryption key, JWT secret, admin password — zero env vars required |
 | **Cloudflare** | API-token auth · multi-account · automatic zone sync · token revocation cleanup |
 | **Tunnels** | Create, restart, delete · live status · log tail · auto-revive on container restart · SIGHUP reload |
@@ -143,6 +144,7 @@ Packages for **Unraid, TrueNAS, Umbrel and ZimaOS** are prepared in [`packaging/
 - [`docs/HOME-ASSISTANT.md`](docs/HOME-ASSISTANT.md) — fixing Home Assistant's "400: Bad Request" behind a tunnel
 - [`docs/STORE_PUBLISHING.md`](docs/STORE_PUBLISHING.md) — how CloudGate reaches homelab app stores
 - [`docs/AGENT.md`](docs/AGENT.md) — API keys and REST recipes for scripting/AI-agent use
+- [`docs/MCP.md`](docs/MCP.md) — built-in MCP server: connect Hermes Agent and other AI agents for monitoring and management
 
 ---
 

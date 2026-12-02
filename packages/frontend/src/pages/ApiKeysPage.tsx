@@ -14,6 +14,7 @@ import {
 	Box,
 	Button,
 	Card,
+	Code,
 	Group,
 	Modal,
 	Paper,
@@ -53,6 +54,47 @@ function InfoLine({ label, children }: { label: string; children: ReactNode }) {
 			</Text>
 			<Box style={{ minWidth: 0 }}>{children}</Box>
 		</Group>
+	);
+}
+
+/** Agent setup: the MCP endpoint of this installation plus a ready-to-paste Hermes config. */
+function McpCard() {
+	const { t } = useTranslation();
+	const url = `${window.location.origin}/api/mcp`;
+	// ${CLOUDGATE_API_KEY} is resolved by Hermes from ~/.hermes/.env, not by us.
+	const config = `mcp_servers:
+  cloudgate:
+    url: "${url}"
+    headers:
+      Authorization: "Bearer \${CLOUDGATE_API_KEY}"`;
+
+	return (
+		<Card withBorder>
+			<Stack gap="xs">
+				<Group justify="space-between" wrap="nowrap">
+					<Title order={4}>{t('api_keys.mcp_title')}</Title>
+					<CopyButton value={config} timeout={1500}>
+						{({ copied, copy }) => (
+							<Button
+								variant="light"
+								size="xs"
+								onClick={copy}
+								leftSection={copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+							>
+								{copied ? t('donate.copied') : t('donate.copy')}
+							</Button>
+						)}
+					</CopyButton>
+				</Group>
+				<Text size="sm" c="dimmed">
+					{t('api_keys.mcp_intro')}
+				</Text>
+				<Code block>{config}</Code>
+				<Text size="xs" c="dimmed">
+					{t('api_keys.mcp_scope_hint')}
+				</Text>
+			</Stack>
+		</Card>
 	);
 }
 
@@ -287,6 +329,8 @@ export function ApiKeysPage() {
 					)}
 				</Stack>
 			</Card>
+
+			<McpCard />
 
 			{/* Create modal */}
 			<Modal opened={createOpened} onClose={createModal.close} title={t('api_keys.create_title')}>

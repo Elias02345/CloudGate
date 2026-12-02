@@ -19,8 +19,8 @@ import { childLogger } from '../logger.js';
 import { requireAuth } from '../middleware/auth.js';
 import {
 	findUserById,
-	isTokenRevoked,
 	issueSseTicket,
+	isTokenRevoked,
 	verifyAccessToken,
 	verifySseTicket,
 } from '../services/auth.js';

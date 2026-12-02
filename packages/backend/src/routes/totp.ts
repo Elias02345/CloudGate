@@ -10,7 +10,6 @@
  */
 
 import { Router, type Router as RouterType } from 'express';
-import { authenticator } from 'otplib';
 import * as qrcode from 'qrcode';
 import { z } from 'zod';
 import { getDb } from '../db/db.js';
@@ -18,6 +17,7 @@ import { requireAuth, requirePasswordSet } from '../middleware/auth.js';
 import { record } from '../services/audit.js';
 import { claimTotpStep, totpStepFor, verifyPassword } from '../services/auth.js';
 import { decryptJson, encryptJson } from '../services/crypto.js';
+import { newTotpSecret, totpUri, verifyTotp } from '../services/totp.js';
 
 export const totpRouter: RouterType = Router();
 
@@ -53,8 +53,8 @@ totpRouter.post('/setup', requireAuth, requirePasswordSet, async (req, res) => {
 			.json({ error: 'TOTP already enabled. Disable first to re-setup.', code: 'TOTP_ALREADY_ENABLED' });
 		return;
 	}
-	const secret = authenticator.generateSecret();
-	const otpAuthUrl = authenticator.keyuri(req.user.email, ISSUER, secret);
+	const secret = newTotpSecret();
+	const otpAuthUrl = totpUri(req.user.email, ISSUER, secret);
 	const qrDataUrl = await qrcode.toDataURL(otpAuthUrl);
 
 	// Stash the pending secret in a short-lived pending_totp_secret column?
@@ -87,7 +87,7 @@ totpRouter.post('/enable', requireAuth, requirePasswordSet, async (req, res) => 
 	}
 	const { secret, code } = parsed.data;
 
-	if (!authenticator.verify({ token: code, secret })) {
+	if (!verifyTotp(code, secret)) {
 		res.status(401).json({ error: 'Invalid TOTP code', code: 'TOTP_INVALID' });
 		return;
 	}
@@ -147,7 +147,7 @@ totpRouter.post('/disable', requireAuth, requirePasswordSet, async (req, res) =>
 		res.status(400).json({ error: 'Two-factor authentication is not enabled', code: 'TOTP_NOT_ENABLED' });
 		return;
 	}
-	if (!authenticator.verify({ token: parsed.data.code, secret })) {
+	if (!verifyTotp(parsed.data.code, secret)) {
 		res.status(401).json({ error: 'Invalid TOTP code', code: 'TOTP_INVALID' });
 		return;
 	}

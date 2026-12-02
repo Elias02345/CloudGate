@@ -9,6 +9,48 @@ _Nothing yet._
 
 ---
 
+## [0.10.0] — 2026-12-01
+
+### Added
+
+- Native MCP server at `/api/mcp` (Streamable HTTP), so Hermes Agent and other
+  MCP clients can monitor and manage CloudGate. Authentication uses the existing
+  API keys: a `read` key only monitors (status overview, hosts, diagnostics,
+  tunnel logs, audit log), an `admin` key can also publish, change and delete
+  hosts and restart tunnels. Writes appear in the audit log as `mcp.<tool>`.
+  Setup: [`docs/MCP.md`](docs/MCP.md).
+- The API keys page shows the MCP endpoint with a ready-to-paste Hermes config.
+
+### Changed
+
+- Read-scope API keys may now send `POST` to `/api/mcp` only. The tools they can
+  call there are read-only; every other non-GET request is still refused.
+- The container image runs on **Node 26** and **Debian 13 (trixie)**. Updating
+  through the UI keeps the system parts of your existing image (Node 22, Debian
+  12) and works there; `docker compose pull && docker compose up -d` gets the
+  new base.
+- cloudflared 2026.11.2 (fetched into `/data` after an in-app update, as
+  before) and s6-overlay 3.2.3.2.
+- Dependencies raised to current releases, including major versions: Mantine 9,
+  Vite 8, i18next 27, TypeScript 7, Cloudflare SDK 7, jose 6, otplib 13,
+  better-sqlite3 13, OpenAI SDK 7, Anthropic SDK 1. Unused `objection` and
+  `dotenv` removed.
+- Building from source needs pnpm 11.
+
+### Fixed
+
+- The Recovery UI could not show the application log: it looked for
+  `cloudgate.log`, but the log files are numbered.
+- In-app updates on arm64 shipped an x64 SQLite binary in the release bundle.
+  The bundle now carries binaries for both architectures.
+
+### Security
+
+- `follow-redirects` 1.16.3 (GHSA-mrwp-f3q8-3g9p), `node-forge` 1.4.3 and
+  `i18next` 27 close all open dependency advisories.
+
+---
+
 ## [0.9.1] — 2026-10-29
 
 ### Fixed

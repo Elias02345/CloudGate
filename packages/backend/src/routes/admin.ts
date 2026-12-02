@@ -13,7 +13,7 @@
 import { existsSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { Router, type Router as RouterType } from 'express';
-import { VERSION, dataPath } from '../config.js';
+import { dataPath, VERSION } from '../config.js';
 import { getDb } from '../db/db.js';
 import { childLogger } from '../logger.js';
 import { requireAdmin, requireAuth, requirePasswordSet } from '../middleware/auth.js';
@@ -199,7 +199,7 @@ adminRouter.get('/diagnostics', requireAuth, requirePasswordSet, requireAdmin, a
 			];
 			if (await knex.schema.hasColumn('proxy_hosts', 'protocol')) cols.push('protocol');
 			const hosts = await knex<AuditHost>('proxy_hosts')
-				.where({ tunnel_id: tn.id })
+				.where('tunnel_id', tn.id)
 				.select(...cols);
 			const included: Array<{ id: number; hostname: string; protocol: string }> = [];
 			const excluded: Array<{ id: number; hostname: string; reason: string }> = [];

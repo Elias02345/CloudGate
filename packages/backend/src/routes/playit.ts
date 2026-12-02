@@ -27,11 +27,11 @@ import {
 import { PLAYIT_AGENT_VERSION } from '../services/playit-binary.js';
 import { startTunnel } from '../services/tunnel-manager.js';
 import {
-	PlayitApiError,
 	claimExchange,
 	claimSetup,
 	claimUrl,
 	createPlayitClient,
+	PlayitApiError,
 } from '../services/tunnel-providers/playit/client.js';
 import { destroyTunnelsForAccount } from '../services/tunnel-teardown.js';
 

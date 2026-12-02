@@ -169,7 +169,7 @@ async function chatOpenAi(req: ChatRequest): Promise<ChatResponse> {
 	}
 	const text = choice.message.content ?? '';
 	const toolCalls = (choice.message.tool_calls ?? [])
-		.filter((tc) => tc.type === 'function' && tc.function)
+		.flatMap((tc) => (tc.type === 'function' && tc.function ? [tc] : []))
 		.map((tc) => {
 			let args: Record<string, unknown> = {};
 			try {

@@ -10,11 +10,11 @@
  * TOTP setting ends every existing visitor session.
  */
 
-import { type JWTPayload, SignJWT, jwtVerify } from 'jose';
-import { authenticator } from 'otplib';
+import { type JWTPayload, jwtVerify, SignJWT } from 'jose';
 import { getDb } from '../db/db.js';
 import { deriveSigningKey, getDummyHash, hashPassword, verifyPassword } from './auth.js';
 import { decryptJson, encryptJson } from './crypto.js';
+import { verifyTotp } from './totp.js';
 
 export const HOST_SESSION_COOKIE = 'cg_hostauth';
 export const HOST_SESSION_TTL_SECONDS = 12 * 60 * 60;
@@ -75,7 +75,7 @@ export async function saveHostAuth(hostId: number, input: SaveHostAuthInput): Pr
 		patch.totp_enabled = 0;
 		patch.totp_last_step = null;
 	} else if (input.totp) {
-		if (!authenticator.verify({ token: input.totp.code, secret: input.totp.secret })) {
+		if (!verifyTotp(input.totp.code, input.totp.secret)) {
 			throw new HostAuthInputError('The verification code is wrong. Scan the QR code again and retry.');
 		}
 		patch.totp_secret = encryptJson({ type: 'totp', secret: input.totp.secret });
@@ -134,7 +134,7 @@ export async function checkHostLogin(
 	if (!row.totp_secret) return 'invalid'; // enabled without a secret: fail closed
 	try {
 		const { secret } = decryptJson<{ secret: string }>(row.totp_secret);
-		if (!authenticator.verify({ token: totpCode.trim(), secret })) return 'totp_invalid';
+		if (!verifyTotp(totpCode.trim(), secret)) return 'totp_invalid';
 	} catch {
 		return 'invalid';
 	}

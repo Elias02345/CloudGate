@@ -10,7 +10,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
-import { copyFile, readFile, unlink } from 'node:fs/promises';
+import { copyFile, readdir, readFile, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import express from 'express';
 
@@ -84,13 +84,28 @@ app.get('/api/status', async (_req, res) => {
 
 // --- Logs -----------------------------------------------------------------
 
+/**
+ * pino-roll never writes a plain `cloudgate.log`: it numbers the files
+ * (`cloudgate.1.log`, older releases `cloudgate.log.1`). Take the newest.
+ */
+async function logPath(name: string): Promise<string> {
+	const dir = join(DATA_DIR, 'logs');
+	if (name !== 'cloudgate.log') return join(dir, name);
+	const files = (await readdir(dir).catch(() => [])).filter((f) =>
+		/^cloudgate(\.\d+)?\.log(\.\d+)?$/.test(f)
+	);
+	const dated = await Promise.all(files.map(async (f) => ({ f, mtime: (await stat(join(dir, f))).mtimeMs })));
+	dated.sort((a, b) => b.mtime - a.mtime);
+	return join(dir, dated[0]?.f ?? name);
+}
+
 app.get('/api/logs/:file', async (req, res) => {
 	const allowed = new Set(['cloudgate.log', 'cloudflared.log', 'update-history.log']);
 	if (!allowed.has(req.params.file)) {
 		res.status(403).json({ error: 'Forbidden' });
 		return;
 	}
-	const path = join(DATA_DIR, 'logs', req.params.file);
+	const path = await logPath(req.params.file);
 	if (!existsSync(path)) {
 		res.status(404).json({ error: 'Not found' });
 		return;

@@ -21,8 +21,8 @@ import { dataPath, getConfig } from '../config.js';
 import { childLogger } from '../logger.js';
 import { requireAdmin, requireAuth, requirePasswordSet } from '../middleware/auth.js';
 import { isPrivateNetworkRequest } from '../services/network-origin.js';
-import { RestoreError, dataDirHasInstall, restoreAndMark } from '../services/restore.js';
-import { PROCESS_STARTED_AT, computeSetupWindow } from '../services/setup-window.js';
+import { dataDirHasInstall, RestoreError, restoreAndMark } from '../services/restore.js';
+import { computeSetupWindow, PROCESS_STARTED_AT } from '../services/setup-window.js';
 
 const log = childLogger('routes:restore');
 export const restoreRouter: RouterType = Router();

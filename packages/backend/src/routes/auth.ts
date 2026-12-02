@@ -17,7 +17,6 @@ import {
 	PatchUserFlagsRequestSchema,
 } from '@cloudgate/shared';
 import { Router, type Router as RouterType } from 'express';
-import { authenticator } from 'otplib';
 import { dataPath } from '../config.js';
 import { childLogger } from '../logger.js';
 import { requireAuth } from '../middleware/auth.js';
@@ -36,6 +35,7 @@ import {
 	verifyPassword,
 } from '../services/auth.js';
 import { decryptJson } from '../services/crypto.js';
+import { verifyTotp } from '../services/totp.js';
 import { getUserFlags, patchUserFlags } from '../services/user-flags.js';
 
 interface EncryptedTotpSecret {
@@ -87,7 +87,7 @@ authRouter.post('/login', authLimiter, accountLoginLimiter, async (req, res) => 
 		}
 		try {
 			const decrypted = decryptJson<EncryptedTotpSecret>(user.totp_secret);
-			if (!authenticator.verify({ token: parsed.data.totp_code, secret: decrypted.secret })) {
+			if (!verifyTotp(parsed.data.totp_code, decrypted.secret)) {
 				res.status(401).json({ error: 'Invalid TOTP code', code: 'TOTP_INVALID' });
 				return;
 			}

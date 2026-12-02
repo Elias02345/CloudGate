@@ -15,8 +15,8 @@ import { childLogger } from '../logger.js';
 import { audit } from '../middleware/audit.js';
 import { requireAuth, requirePasswordSet } from '../middleware/auth.js';
 import {
-	type DbCfAccount,
 	createAccount,
+	type DbCfAccount,
 	decryptCredentials,
 	deleteAccount,
 	getAccountById,

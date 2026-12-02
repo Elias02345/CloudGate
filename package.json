@@ -1,6 +1,6 @@
 {
   "name": "cloudgate",
-  "version": "0.9.1",
+  "version": "0.10.0",
   "private": true,
   "description": "Self-hosted WebUI for Cloudflare Tunnels — host services behind CGNAT without port forwarding",
   "repository": {
@@ -10,10 +10,10 @@
   "license": "MIT",
   "author": "Elias02345",
   "engines": {
-    "node": ">=22.0.0",
-    "pnpm": ">=9.0.0"
+    "node": ">=22.14.0",
+    "pnpm": ">=11.0.0"
   },
-  "packageManager": "pnpm@9.15.0",
+  "packageManager": "pnpm@11.29.0",
   "scripts": {
     "dev": "pnpm -r --parallel run dev",
     "build": "pnpm -r run build",
@@ -28,19 +28,8 @@
     "stores:render": "node scripts/stores/render.mjs",
     "stores:test": "node --test scripts/stores/render.test.mjs"
   },
-  "pnpm": {
-    "overrides": {
-      "esbuild": "^0.28.2",
-      "body-parser": "^2.4.0",
-      "fast-uri": "^3.1.9",
-      "follow-redirects": "^1.16.1",
-      "proxy-addr": "^2.0.8",
-      "qs": "^6.16.1",
-      "node-forge": "^1.4.2"
-    }
-  },
   "devDependencies": {
-    "@biomejs/biome": "^1.9.4",
-    "typescript": "^5.7.2"
+    "@biomejs/biome": "^2.6.9",
+    "typescript": "^7.0.2"
   }
 }

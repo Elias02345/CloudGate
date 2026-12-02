@@ -11,18 +11,18 @@
  * protected host fails closed.
  */
 
-import { type IncomingHttpHeaders, type IncomingMessage, type ServerResponse, createServer } from 'node:http';
 import * as http from 'node:http';
+import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from 'node:http';
 import * as https from 'node:https';
 import { isIP } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { getDb } from '../db/db.js';
 import { childLogger } from '../logger.js';
 import {
+	checkHostLogin,
 	HOST_SESSION_COOKIE,
 	HOST_SESSION_TTL_SECONDS,
 	type HostAuthRow,
-	checkHostLogin,
 	issueHostSession,
 	verifyHostSession,
 } from './host-auth.js';
@@ -70,7 +70,8 @@ async function lookup(hostHeader: string | undefined): Promise<Target | null> {
 	const knex = getDb();
 	const host = await knex<HostRow>('proxy_hosts')
 		.whereRaw('lower(hostname) = ?', [name])
-		.andWhere({ enabled: 1, mode: 'cloudflare_tunnel' })
+		.andWhere('enabled', 1)
+		.andWhere('mode', 'cloudflare_tunnel')
 		.first();
 	if (!host) return null;
 	const auth = await knex<HostAuthRow>('host_auth').where({ host_id: host.id }).first();
