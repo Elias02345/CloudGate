@@ -2,6 +2,8 @@
 
 > **Self-hosted WebUI for Cloudflare Tunnels and playit.gg.** Host services from behind CGNAT without port forwarding — Immich, Nextcloud, Jellyfin, Proxmox, Home Assistant, you name it.
 
+https://github.com/user-attachments/assets/0686480d-495c-4569-becb-60615086d489
+
 **Status:** stable — current release v0.9.1.
 
 ![CloudGate hosts overview](packaging/assets/screenshots/2-hosts.png)
