@@ -44,7 +44,8 @@ export const ProviderEdgeEndpointSchema = z.discriminatedUnion('kind', [
 ]);
 export type ProviderEdgeEndpoint = z.infer<typeof ProviderEdgeEndpointSchema>;
 
-const HostnameRegex = /^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$/;
+export const HostnameRegex =
+	/^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$/;
 
 /**
  * A hostname with no dot in it: `localhost`, `jellyfin`, `my-nas`.

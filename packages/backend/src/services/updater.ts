@@ -20,7 +20,9 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createWriteStream, existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { dataPath, getConfig, VERSION } from '../config.js';
@@ -232,6 +234,10 @@ function pickReleaseForChannel(
 }
 
 function compareVersions(a: string, b: string): number {
+	// Compares MAJOR.MINOR.PATCH only; a pre-release suffix is ignored, so
+	// 1.2.3-rc1 == 1.2.3. Releases are stable vX.Y.Z only (release.yml's tag
+	// regex and VERSION_RE enforce it) — if pre-releases ever ship, replace
+	// this with a full SemVer comparison (numeric pre-release identifiers).
 	// Strip leading "v" and any pre-release suffix for comparison
 	const norm = (s: string) =>
 		s
@@ -376,38 +382,59 @@ async function sha256Of(path: string): Promise<string> {
 	return createHash('sha256').update(buf).digest('hex');
 }
 
+/** Where the image ships the release signing key (docker/keys/ → /app/keys/). */
+export const RELEASE_PUBKEY_PATH = '/app/keys/release.pub';
+
+/**
+ * Signature enforcement switches on by itself the moment an image ships the
+ * release public key: from then on an unsigned or wrongly signed archive is a
+ * hard failure, exactly like a missing SHA256. Images without the key keep the
+ * SHA256-only behaviour, so no existing install is bricked.
+ */
+export function signatureRequired(pubKeyPath = RELEASE_PUBKEY_PATH): boolean {
+	return existsSync(pubKeyPath);
+}
+
+function runGpg(args: string[]): Promise<{ code: number | null; stderr: string; error?: string }> {
+	return new Promise((resolve) => {
+		const p = spawn('gpg', args);
+		let stderr = '';
+		p.stderr.on('data', (c) => {
+			stderr += c.toString();
+		});
+		p.on('error', (err) => resolve({ code: null, stderr, error: err.message }));
+		p.on('close', (code) => resolve({ code, stderr }));
+	});
+}
+
 async function verifyGpgSignature(
 	archivePath: string,
 	sigPath: string
 ): Promise<{ verified: boolean; reason?: string }> {
-	const pubKey = '/app/keys/release.pub';
-	if (!existsSync(pubKey)) return { verified: false, reason: 'no public key baked in image' };
+	if (!existsSync(RELEASE_PUBKEY_PATH)) return { verified: false, reason: 'no public key baked in image' };
 	if (!existsSync(sigPath)) return { verified: false, reason: 'no signature file in release' };
 
-	return new Promise((resolve) => {
-		const args = ['--no-default-keyring', '--keyring', '/tmp/cloudgate-keyring.gpg', '--import', pubKey];
-		const imp = spawn('gpg', args);
-		imp.on('close', () => {
-			const verify = spawn('gpg', [
-				'--no-default-keyring',
-				'--keyring',
-				'/tmp/cloudgate-keyring.gpg',
-				'--verify',
-				sigPath,
-				archivePath,
-			]);
-			let stderr = '';
-			verify.stderr.on('data', (c) => {
-				stderr += c.toString();
-			});
-			verify.on('close', (code) => {
-				if (code === 0) resolve({ verified: true });
-				else resolve({ verified: false, reason: stderr.trim() || `gpg exit ${code}` });
-			});
-			verify.on('error', (err) => resolve({ verified: false, reason: err.message }));
-		});
-		imp.on('error', (err) => resolve({ verified: false, reason: err.message }));
-	});
+	// A private, freshly made keyring + GNUPGHOME per verification (0700) —
+	// not a fixed path in world-writable /tmp that something else could
+	// pre-create or swap.
+	const home = await mkdtemp(join(tmpdir(), 'cloudgate-gpg-'));
+	try {
+		await chmod(home, 0o700);
+		const keyring = join(home, 'release.gpg');
+		const base = ['--homedir', home, '--batch', '--no-default-keyring', '--keyring', keyring];
+		const imp = await runGpg([...base, '--import', RELEASE_PUBKEY_PATH]);
+		if (imp.code !== 0) {
+			return {
+				verified: false,
+				reason: `importing the release key failed: ${imp.error ?? imp.stderr.trim()}`,
+			};
+		}
+		const verify = await runGpg([...base, '--verify', sigPath, archivePath]);
+		if (verify.code === 0) return { verified: true };
+		return { verified: false, reason: verify.error ?? (verify.stderr.trim() || `gpg exit ${verify.code}`) };
+	} finally {
+		await rm(home, { recursive: true, force: true }).catch(() => null);
+	}
 }
 
 export async function triggerInstall(targetVersion: string): Promise<void> {
@@ -489,29 +516,27 @@ export async function triggerInstall(targetVersion: string): Promise<void> {
 		}
 		setStep('download_sha', 1);
 
-		// GPG signature is OPTIONAL for now: today's releases aren't signed
-		// (.github/workflows/release.yml only signs when GPG_PRIVATE_KEY is
-		// set, and it isn't — v0.3.1 ships only .tar.gz + .tar.gz.sha256).
-		// Requiring it here would brick updates for every existing install.
-		// Keep going if the sidecar 404s; verify it below only if present.
-		//
-		// ponytail: signature enforcement is the intended end state, not yet
-		// reachable. Two prerequisites first: (1) GPG_PRIVATE_KEY /
-		// GPG_PASSPHRASE repo secrets configured so releases are actually
-		// signed, and (2) the release public key shipped in the image at
-		// /app/keys/release.pub (docker/keys/ currently holds only .gitkeep).
-		// Once both are true, flip this to mandatory the same way SHA256 is
-		// mandatory above.
+		// GPG signature: MANDATORY as soon as this image ships the release
+		// public key (/app/keys/release.pub, from docker/keys/), optional
+		// before that. Releases are signed only once GPG_PRIVATE_KEY /
+		// GPG_PASSPHRASE are set in CI; requiring a signature from an image
+		// that has no key to check it with would brick every existing install.
+		const mustVerify = signatureRequired();
 		setStep('download_sig', 0);
 		try {
 			await downloadFile(`${baseUrl}/cloudgate-${targetVersion}.tar.gz.sig`, sig, cfg.CLOUDGATE_GITHUB_TOKEN);
-		} catch {
+		} catch (err) {
+			if (mustVerify) {
+				throw new Error(
+					`Release signature missing — this image requires signed updates, aborting install: ${(err as Error).message}`
+				);
+			}
 			log.warn(
 				{ targetVersion },
 				'No GPG signature in release — proceeding with SHA256-only verification. ' +
 					'This confirms the archive matches what was published, but NOT who published it — ' +
 					'an attacker who compromises the release pipeline or GitHub release assets could still ' +
-					'publish a matching checksum. Signature verification is not yet enforced (see comment above).'
+					'publish a matching checksum. Signature verification is enforced once the image ships /app/keys/release.pub.'
 			);
 		}
 		setStep('download_sig', 1);
@@ -531,9 +556,12 @@ export async function triggerInstall(targetVersion: string): Promise<void> {
 		log.info('SHA256 verified');
 		setStep('verify_sha', 1);
 
-		// GPG stays best-effort: verify only if a signature was actually
-		// downloaded above. See the "intended end state" comment above.
+		// Verify whenever a signature was downloaded; with a shipped key it is
+		// required (enforced above), and any failure aborts.
 		setStep('verify_gpg', 0);
+		if (mustVerify && !existsSync(sig)) {
+			throw new Error('Release signature missing after download — aborting install');
+		}
 		if (existsSync(sig)) {
 			const gpg = await verifyGpgSignature(archive, sig);
 			if (!gpg.verified) {
@@ -588,12 +616,28 @@ export async function readUpdateLog(maxLines = 200): Promise<{ lines: string[]; 
 	const path = dataPath('logs', 'update-history.log');
 	if (!existsSync(path)) return { lines: [], byte_offset: 0 };
 	try {
-		const raw = await readFile(path, 'utf8');
+		// Read only the tail: the log is append-only and never rotated, so
+		// reading it whole on every request grows without bound.
+		const TAIL_BYTES = 256 * 1024;
+		const fh = await open(path, 'r');
+		let raw: string;
+		let size: number;
+		try {
+			size = (await fh.stat()).size;
+			const start = Math.max(0, size - TAIL_BYTES);
+			const buf = Buffer.alloc(size - start);
+			await fh.read(buf, 0, buf.length, start);
+			raw = buf.toString('utf8');
+			// Started mid-file: drop the partial first line.
+			if (start > 0) raw = raw.slice(raw.indexOf('\n') + 1);
+		} finally {
+			await fh.close();
+		}
 		const all = raw.split('\n');
 		// Drop the trailing empty line that comes from a final \n
 		while (all.length > 0 && all[all.length - 1] === '') all.pop();
 		const tail = all.slice(-Math.max(0, maxLines));
-		return { lines: tail, byte_offset: Buffer.byteLength(raw, 'utf8') };
+		return { lines: tail, byte_offset: size };
 	} catch (err) {
 		log.warn({ err: (err as Error).message }, 'readUpdateLog failed');
 		return { lines: [], byte_offset: 0 };

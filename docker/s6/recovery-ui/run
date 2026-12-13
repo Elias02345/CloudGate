@@ -11,9 +11,11 @@
 #
 # bootstrap writes the resolved PUID/PGID to /data/.runtime-uidgid and chowns
 # /data to match. If that file is missing — bootstrap failed before writing it,
-# which is exactly when this UI matters most — fall back to running as root
-# rather than refusing to start. An unreachable recovery UI is worse than a
-# privileged one.
+# which is exactly when this UI matters most — run as whoever owns /data, so
+# the UI can still act on it without being root. Only if /data itself is
+# root-owned (bootstrap never got as far as chowning it) does it stay root:
+# an unreachable recovery UI is worse than a privileged one, and every /api
+# call needs the startup token regardless.
 
 cd /app/recovery-ui || exit 1
 
@@ -31,8 +33,17 @@ while [ "$i" -lt 30 ]; do
 done
 
 if [ -z "$uidgid" ]; then
-    echo "[recovery-ui] no /data/.runtime-uidgid after 30s — starting as root so recovery stays reachable"
-    exec env RECOVERY_PORT=8001 node dist/index.js
+    owner=$(stat -c '%u:%g' /data 2>/dev/null)
+    case "$owner" in
+        ""|0:*)
+            echo "[recovery-ui] no /data/.runtime-uidgid after 30s and /data is root-owned — starting as root so recovery stays reachable"
+            exec env RECOVERY_PORT=8001 node dist/index.js
+            ;;
+        *)
+            echo "[recovery-ui] no /data/.runtime-uidgid after 30s — running as the owner of /data (${owner})"
+            uidgid="$owner"
+            ;;
+    esac
 fi
 
 echo "[recovery-ui] dropping to ${uidgid}"

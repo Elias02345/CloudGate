@@ -137,7 +137,10 @@ jobs:
 
       # GPG signing is OPTIONAL — release succeeds without it, but the updater
       # will warn unsigned downloads. Set the GPG_PRIVATE_KEY + GPG_PASSPHRASE
-      # secrets to enable signed releases.
+      # secrets to enable signed releases. IMPORTANT: once docker/keys/release.pub
+      # is committed, every image built from then on REQUIRES signed updates
+      # (services/updater.ts signatureRequired) — never ship the key without
+      # these secrets, or updates from those images will refuse to install.
       - name: Check for GPG secrets
         id: gpg
         env:
@@ -146,6 +149,9 @@ jobs:
           if [ -n "$GPG_PRIVATE_KEY" ]; then
             echo "available=true" >> "$GITHUB_OUTPUT"
             echo "GPG signing enabled"
+          elif [ -f docker/keys/release.pub ]; then
+            echo "::error::docker/keys/release.pub is committed, so installs built from it require signed updates — but GPG_PRIVATE_KEY is not set. Refusing to publish an unsigned release."
+            exit 1
           else
             echo "available=false" >> "$GITHUB_OUTPUT"
             echo "::warning::GPG_PRIVATE_KEY secret not set — release will be unsigned"
@@ -223,6 +229,11 @@ jobs:
             CLOUDGATE_VERSION=${{ needs.preflight.outputs.version }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          # SLSA build provenance (which workflow, commit and inputs built the
+          # image) and an SBOM, attached to the image index as attestations —
+          # verifiable independently of the GitHub account that pushed it.
+          provenance: mode=max
+          sbom: true
 
       - name: Verify the published index is multi-arch and matches the build digest
         run: |

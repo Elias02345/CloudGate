@@ -19,7 +19,9 @@ export default defineConfig({
 	build: {
 		outDir: 'dist',
 		emptyOutDir: true,
-		sourcemap: true,
+		// No source maps in the shipped image: even without the sourceMappingURL
+		// comment, /assets/*.map would still be downloadable by name.
+		sourcemap: false,
 		target: 'es2022',
 	},
 });

@@ -161,6 +161,27 @@ jobs:
             || fail "second POST /api/setup expected 409 SETUP_DONE, got ${setup_repeat_code}"
           echo "Second POST /api/setup correctly returned 409 SETUP_DONE"
 
+          echo "=== Restore uploads larger than nginx's 1 MB default reach the backend ==="
+          access_token="$(sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p' /tmp/setup-resp.json)"
+          [[ -n "${access_token}" ]] || fail "could not extract access_token from setup response"
+          head -c 2097152 /dev/urandom > /tmp/not-a-backup.cgbk
+          restore_code="$(curl -s -o /tmp/restore-resp.json -w '%{http_code}' -X POST "http://localhost:18080/api/restore" \
+            -H "Authorization: Bearer ${access_token}" \
+            -H 'Content-Type: application/octet-stream' \
+            -H 'X-Cloudgate-Passphrase: ci-smoke-restore-pass' \
+            --data-binary @/tmp/not-a-backup.cgbk)"
+          [[ "${restore_code}" == "400" ]] \
+            || fail "2 MB POST /api/restore expected 400 from the backend (bad magic), got ${restore_code} — nginx body limit? $(head -c 300 /tmp/restore-resp.json)"
+          grep -q 'CGBK_BAD_MAGIC' /tmp/restore-resp.json \
+            || fail "2 MB POST /api/restore did not reach the backend's format check: $(head -c 300 /tmp/restore-resp.json)"
+          echo "2 MB restore upload passed nginx and was rejected by the backend's format check"
+
+          echo "=== The unauthenticated first-run restore is gone ==="
+          firstrun_code="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://localhost:18080/api/restore/first-run" \
+            -H 'Content-Type: application/octet-stream' -H 'X-Cloudgate-Passphrase: whatever-pass' --data-binary 'x')"
+          [[ "${firstrun_code}" == "404" ]] || fail "POST /api/restore/first-run expected 404, got ${firstrun_code}"
+          echo "POST /api/restore/first-run returns 404"
+
           echo "=== Replacement persistence: sacred /data secrets survive a container swap ==="
           jwt_before="$(docker exec cg-test sha256sum /data/secrets/jwt.key 2>/dev/null | awk '{print $1}')"
           enc_before="$(docker exec cg-test sha256sum /data/secrets/encryption.key 2>/dev/null | awk '{print $1}')"
@@ -193,8 +214,21 @@ jobs:
           docker run -d --name cg-recovery -p 18080:8080 -p 18081:80 \
             -e CLOUDGATE_RECOVERY_MODE=true -v cg-smoke-recovery:/data cloudgate:ci >/dev/null
 
-          wait_for_status "http://localhost:18080/api/status" 200 "recovery /api/status on :8080"
-          echo "Recovery UI reachable on :8080"
+          # Without the startup token every recovery API call is refused…
+          wait_for_status "http://localhost:18080/api/status" 401 "recovery /api/status on :8080 without token"
+          echo "Recovery UI reachable on :8080 and refuses calls without the token"
+
+          # …and with the token from the container log it answers.
+          recovery_token="$(docker logs cg-recovery 2>&1 | sed -n 's/.*\[recovery-ui\] Recovery token: \([0-9a-f]*\).*/\1/p' | tail -1)"
+          [[ -n "${recovery_token}" ]] || fail "recovery token not found in the container log"
+          token_code="$(curl -s -o /dev/null -w '%{http_code}' -H "X-Cloudgate-Recovery-Token: ${recovery_token}" "http://localhost:18080/api/status")"
+          [[ "${token_code}" == "200" ]] || fail "recovery /api/status with token expected 200, got ${token_code}"
+          echo "Recovery UI answers with the token from docker logs"
+
+          # Tunnel-forwarded requests (CF-Connecting-IP) never reach the recovery UI.
+          cf_code="$(curl -s -o /dev/null -w '%{http_code}' -H 'CF-Connecting-IP: 203.0.113.5' -H "X-Cloudgate-Recovery-Token: ${recovery_token}" "http://localhost:18080/api/status")"
+          [[ "${cf_code}" == "403" ]] || fail "recovery request carrying CF-Connecting-IP expected 403, got ${cf_code}"
+          echo "Tunnel-forwarded requests are refused in recovery mode"
 
           docker rm -f cg-recovery >/dev/null
 

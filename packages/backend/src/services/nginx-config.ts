@@ -154,6 +154,10 @@ function toTemplateHost(host: RenderHost): TemplateHost {
 		// path_prefix on the way in, but rows written before that validation
 		// existed can still carry one — sanitise again here so a stale DB row
 		// can't inject nginx config.
+		// hostname lands in `server_name` and in the `# Host #id:` comment;
+		// a newline or semicolon in a hand-edited/legacy row would inject
+		// directives at both sites. Same whitelist as the cloudflared writer.
+		hostname: sanitiseHostname(host.hostname),
 		forward_host: sanitiseForwardHost(host.forward_host),
 		path_prefix: sanitisePathPrefix(host.path_prefix),
 		forwarded_headers: host.forwarded_headers ?? 'standard',
@@ -169,6 +173,10 @@ function toTemplateHost(host: RenderHost): TemplateHost {
  * terminate a directive or open a block. A bad value here would otherwise
  * be rejected by `nginx -t` at best, and inject config at worst.
  */
+function sanitiseHostname(value: string): string {
+	return value.replace(/[^A-Za-z0-9._:-]/g, '').slice(0, 253);
+}
+
 function sanitiseHeaderValue(value: string): string {
 	return value.replace(/[^A-Za-z0-9._:\-[\]]/g, '').slice(0, 253);
 }

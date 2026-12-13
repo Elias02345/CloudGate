@@ -21,15 +21,11 @@
  *   cloudflared/bin/, playit/bin/  — downloadable
  *   logs/                          — large, low-value
  *
- * Format of the .cgbk file (single binary):
- *   magic(8)  = "CGBACKUP"
- *   version(1) = 1
- *   salt(16)
- *   iv(12)
- *   ciphertext + auth-tag(16)
+ * Format of the .cgbk file: see services/backup-format.ts (written as v2 —
+ * PBKDF2-SHA256 with the iteration count in the header; v1 still restores).
  */
 
-import { createCipheriv, pbkdf2Sync, randomBytes } from 'node:crypto';
+import { createCipheriv, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { type Request, type Response, Router, type Router as RouterType } from 'express';
 import { create as createTar } from 'tar';
@@ -37,23 +33,18 @@ import { z } from 'zod';
 import { dataPath } from '../config.js';
 import { childLogger } from '../logger.js';
 import { requireAdmin, requireAuth, requirePasswordSet } from '../middleware/auth.js';
+import { backupLimiter } from '../middleware/rate-limit.js';
 import { record } from '../services/audit.js';
+import { buildHeader, CURRENT_ITERATIONS, deriveKey, IV_LEN, SALT_LEN } from '../services/backup-format.js';
 
 const log = childLogger('routes:backup');
 export const backupRouter: RouterType = Router();
 
 const BackupBodySchema = z.object({
-	passphrase: z.string().min(8),
+	passphrase: z.string().min(8).max(1024),
 });
 
-const MAGIC = Buffer.from('CGBACKUP', 'utf8');
-const FORMAT_VERSION = 1;
-const PBKDF2_ITERATIONS = 200_000;
-const KEY_LEN = 32; // AES-256
-const SALT_LEN = 16;
-const IV_LEN = 12;
-
-/** All paths we ship in a backup, relative to /data. */
+/** All paths we ship in a backup, relative to /data. Keep in sync with services/restore.ts. */
 const BACKUP_CANDIDATES = [
 	'db/db.sqlite',
 	'db/db.sqlite-wal',
@@ -65,75 +56,86 @@ const BACKUP_CANDIDATES = [
 ] as const;
 
 async function handleBackup(req: Request, res: Response, passphrase: string): Promise<void> {
-	const salt = randomBytes(SALT_LEN);
-	const iv = randomBytes(IV_LEN);
-	const key = pbkdf2Sync(passphrase, salt, PBKDF2_ITERATIONS, KEY_LEN, 'sha256');
-
-	const dateStr = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-	const fileName = `cloudgate-backup-${dateStr}.cgbk`;
-	res.setHeader('Content-Type', 'application/octet-stream');
-	res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
-
-	const header = Buffer.concat([MAGIC, Buffer.from([FORMAT_VERSION]), salt, iv]);
-	res.write(header);
-
-	const cipher = createCipheriv('aes-256-gcm', key, iv);
-
 	// Only pass paths that actually exist — tar errors on missing entries
 	// in some configurations, and we'd rather quietly skip than fail the
 	// whole backup because (e.g.) nginx/certs is empty on a fresh install.
+	// Checked BEFORE any header is written, so the error can still be a
+	// clean JSON response instead of text appended to a binary stream.
 	const includePaths = BACKUP_CANDIDATES.filter((p) => existsSync(dataPath(p)));
 	if (includePaths.length === 0) {
 		res.status(500).json({ error: 'no backup-eligible files found', code: 'BACKUP_EMPTY' });
 		return;
 	}
 
-	// Cloudflared keeps the daemon binary under /data/cloudflared/bin which
-	// can be ~50MB and is downloadable anyway. Filter it out via tar's
-	// `filter` callback.
+	const salt = randomBytes(SALT_LEN);
+	const iv = randomBytes(IV_LEN);
+	// Async KDF: runs on the thread pool, never stalls the event loop.
+	const key = await deriveKey(passphrase, salt, CURRENT_ITERATIONS);
+	const cipher = createCipheriv('aes-256-gcm', key, iv);
+
+	// Cloudflared/playit keep their daemon binaries under bin/, which are
+	// large and downloadable anyway. Symlinks are never shipped: a restore
+	// rejects any archive that contains one.
 	const tarStream = createTar(
 		{
 			cwd: dataPath(),
 			gzip: true,
 			portable: true,
 			noMtime: false,
-			filter: (path) => {
-				if (path.startsWith('cloudflared/bin') || path === 'cloudflared/bin') return false;
+			filter: (path, entry) => {
+				const p = path.replace(/\\/g, '/');
+				if (p === 'cloudflared/bin' || p.startsWith('cloudflared/bin/')) return false;
+				if (
+					'isSymbolicLink' in entry &&
+					typeof entry.isSymbolicLink === 'function' &&
+					entry.isSymbolicLink()
+				) {
+					return false;
+				}
 				return true;
 			},
 		},
 		[...includePaths]
 	);
 
-	tarStream.on('error', (err: unknown) => {
+	const dateStr = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+	const fileName = `cloudgate-backup-${dateStr}.cgbk`;
+	res.setHeader('Content-Type', 'application/octet-stream');
+	res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+	res.write(buildHeader(salt, iv, CURRENT_ITERATIONS));
+
+	try {
+		for await (const chunk of tarStream) {
+			const enc = cipher.update(chunk);
+			if (enc.length > 0 && !res.write(enc)) {
+				await new Promise<void>((resolve) => res.once('drain', resolve));
+			}
+		}
+	} catch (err) {
 		log.error({ err: (err as Error).message }, 'tar pipeline error');
-		if (!res.headersSent) res.status(500).json({ error: 'tar failed', code: 'BACKUP_FAILED' });
-	});
+		// Headers are already sent: the only honest signal left is to abort
+		// the transfer, so the client sees a truncated download rather than a
+		// file that looks complete but has no auth tag.
+		res.destroy(err as Error);
+		return;
+	}
 
-	tarStream.on('data', (chunk: Buffer) => {
-		const enc = cipher.update(chunk);
-		if (enc.length > 0) res.write(enc);
+	const final = cipher.final();
+	if (final.length > 0) res.write(final);
+	res.write(cipher.getAuthTag());
+	res.end();
+	record({
+		user_id: req.user?.id ?? null,
+		action: 'backup.exported',
+		entity_type: 'backup',
+		ip: req.ip ?? null,
 	});
-
-	tarStream.on('end', () => {
-		const final = cipher.final();
-		const tag = cipher.getAuthTag();
-		if (final.length > 0) res.write(final);
-		res.write(tag);
-		res.end();
-		record({
-			user_id: req.user?.id ?? null,
-			action: 'backup.exported',
-			entity_type: 'backup',
-			ip: req.ip ?? null,
-		});
-		log.info({ user: req.user?.email, includes: includePaths }, 'Backup exported');
-	});
+	log.info({ user: req.user?.email, includes: includePaths }, 'Backup exported');
 }
 
 // POST form — passphrase in body. Used by the SPA so the secret doesn't
 // land in proxy / nginx access logs.
-backupRouter.post('/', requireAuth, requirePasswordSet, requireAdmin, async (req, res) => {
+backupRouter.post('/', backupLimiter, requireAuth, requirePasswordSet, requireAdmin, async (req, res) => {
 	const parsed = BackupBodySchema.safeParse(req.body);
 	if (!parsed.success) {
 		res.status(400).json({

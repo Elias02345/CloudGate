@@ -1,20 +1,9 @@
-import {
-	Alert,
-	Anchor,
-	Button,
-	Card,
-	Center,
-	PasswordInput,
-	Stack,
-	Text,
-	TextInput,
-	Title,
-} from '@mantine/core';
+import { Alert, Button, Card, Center, PasswordInput, Stack, Text, TextInput, Title } from '@mantine/core';
 import { useForm } from '@mantine/form';
 import { IconAlertCircle, IconClock, IconUserPlus } from '@tabler/icons-react';
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { useMe } from '../api/auth.js';
 import { ApiError } from '../api/client.js';
 import { useSetup, useSetupStatus } from '../api/setup.js';
@@ -139,9 +128,7 @@ export function SetupPage() {
 					</form>
 
 					<Text size="xs" c="dimmed" ta="center">
-						<Anchor component={Link} to="/restore">
-							{t('setup.restore_link')}
-						</Anchor>
+						{t('setup.restore_hint')}
 					</Text>
 				</Stack>
 			</Card>

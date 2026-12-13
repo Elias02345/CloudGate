@@ -210,9 +210,7 @@
     "password_required": "Passwort erforderlich",
     "failed": "Anmeldung fehlgeschlagen",
     "bad_credentials": "E-Mail oder Passwort ist falsch.",
-    "unknown_error": "Etwas ging schief. Bitte erneut versuchen.",
-    "restore_hint": "Hast du ein Backup von einer früheren CloudGate-Installation?",
-    "restore_link": "Wiederherstellen"
+    "unknown_error": "Etwas ging schief. Bitte erneut versuchen."
   },
   "onboarding": {
     "title": "Willkommen bei CloudGate",
@@ -311,19 +309,6 @@
     "stop_12_title": "Entwicklung unterstützen",
     "stop_12_body": "CloudGate ist MIT-lizenziert und wird von einer Person gepflegt. Wenn es dir einen Sonntag spart, freue ich mich riesig über eine Spende — aber ein Star auf GitHub hilft genauso viel."
   },
-  "restore": {
-    "title": "Aus Backup wiederherstellen",
-    "intro": "Lade eine verschlüsselte .cgbk-Datei von einer früheren CloudGate-Installation hoch. Funktioniert nur auf einem frischen Container — bestehende Daten sind geschützt.",
-    "back_to_login": "← zurück zum Login",
-    "file_field": "Backup-Datei (.cgbk)",
-    "passphrase_field": "Passphrase",
-    "submit": "Jetzt wiederherstellen",
-    "note": "Nach der Wiederherstellung muss der Container neu starten (einmal 'docker restart cloudgate' oder Host neu starten).",
-    "success_title": "Wiederherstellung erfolgreich",
-    "success_body": "{{files}} Dateien wiederhergestellt ({{mb}} MB gesamt). Container neu starten, dann mit deinen bisherigen Zugangsdaten anmelden.",
-    "go_to_login": "Zum Login",
-    "restart_hint": "Ausführen: docker restart cloudgate"
-  },
   "setup": {
     "title": "Admin-Account anlegen",
     "intro": "Wähle E-Mail, Namen und Passwort für deinen Admin-Account. Diese Seite erscheint nur einmal, bei einer neuen Installation.",
@@ -335,7 +320,7 @@
     "error_already_done": "Es existiert bereits ein Admin-Account. Gehe stattdessen zur Login-Seite.",
     "window_closed_title": "Einrichtung geschlossen",
     "window_closed_body": "Die Einrichtung ist aus Sicherheitsgründen nur kurz nach dem Start von CloudGate offen. Starte den Container/die App neu, um sie erneut zu öffnen.",
-    "restore_link": "Stattdessen aus Backup wiederherstellen"
+    "restore_hint": "Du hast ein Backup einer früheren Installation? Schließe zuerst diese Einrichtung ab und stelle es dann auf der Backup-Seite wieder her."
   },
   "backup": {
     "title": "Backup & Wiederherstellung",

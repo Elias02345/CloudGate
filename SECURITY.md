@@ -4,7 +4,7 @@
 
 | Version | Supported |
 | ------- | --------- |
-| Latest release (currently `v0.9.1`) on `main` | ✅ |
+| Latest release (currently `v0.10.1`) on `main` | ✅ |
 | `dev` / nightly builds (`:nightly`) | ⚠️ best-effort |
 | anything older | ❌ |
 
@@ -26,12 +26,15 @@ You'll get an acknowledgement within 7 days. Critical issues will be patched on 
 
 ## Release Signing
 
-Signed releases are planned but not yet enabled — no release is currently GPG-signed.
+Signed releases are prepared but not yet enabled — no release is currently GPG-signed.
 
-The self-updater's integrity check does not depend on signing: it enforces a
-mandatory SHA256 checksum on every downloaded release and aborts the update if
-it's missing or doesn't match. GPG signature verification will run only once a
-release actually ships a signature; see `CLAUDE.md` §5 for the current state.
+The self-updater always enforces a mandatory SHA256 checksum and aborts the
+update if it is missing or does not match. Signature verification switches on
+by itself: an image that ships the release public key (`docker/keys/release.pub`
+→ `/app/keys/release.pub`) **requires** a valid GPG signature on every update and
+refuses unsigned ones. `release.yml` refuses to publish an unsigned release once
+that key is committed. Release images carry SLSA build provenance and an SBOM
+as registry attestations.
 
 ## Threat Model (overview)
 
@@ -45,10 +48,13 @@ We protect against:
 - ✅ Brute-force login (rate limiting + Argon2id + optional 2FA)
 - ✅ Container brick-state (Recovery UI + rollback)
 - ✅ Tampered release downloads (mandatory SHA256 verification)
-- ✅ Unauthenticated admin takeover of a fresh install — first-run setup (`POST /api/setup`) is usable exactly once, only from the local network, and only for a short window after process start (`CLOUDGATE_SETUP_WINDOW_MINUTES`, default 30 minutes); a restart reopens the window
+- ✅ Unauthenticated admin takeover of a fresh install — first-run setup (`POST /api/setup`) is usable exactly once, only from the local network, and only for a short window after process start (`CLOUDGATE_SETUP_WINDOW_MINUTES`, default 30 minutes); a restart reopens the window. There is no unauthenticated restore.
+- ✅ Hostile backup archives — restore authenticates the whole file (AES-256-GCM) before extracting anything and rejects links, devices, absolute paths, `..` and anything outside the paths a backup contains
+- ✅ Recovery mode as an open door — the Recovery UI needs a startup token from the container log, answers only LAN sources and never tunnel traffic
 
 We do NOT yet protect against:
-- ❌ A compromised release artifact reaching the updater undetected — release signing is planned but not enabled yet.
+- ❌ A compromised release artifact reaching the updater undetected — release signing is prepared but not enabled yet (see above).
+- ❌ A backend compromise being a container-root compromise — the backend still runs as root (it reloads nginx and drives the updater). The container drops every capability it does not need and forbids privilege escalation; a root-side broker is planned.
 
 We do NOT protect against:
 - ❌ Compromised host OS (root access bypasses everything)

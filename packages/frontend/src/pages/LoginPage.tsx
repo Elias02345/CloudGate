@@ -1,23 +1,11 @@
-import {
-	Alert,
-	Anchor,
-	Button,
-	Card,
-	Center,
-	PasswordInput,
-	Stack,
-	Text,
-	TextInput,
-	Title,
-} from '@mantine/core';
+import { Alert, Button, Card, Center, PasswordInput, Stack, TextInput, Title } from '@mantine/core';
 import { useForm } from '@mantine/form';
 import { IconAlertCircle } from '@tabler/icons-react';
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useLogin, useMe } from '../api/auth.js';
 import { ApiError } from '../api/client.js';
-import { useRestoreEligibility } from '../api/restore.js';
 import { useSetupStatus } from '../api/setup.js';
 
 export function LoginPage() {
@@ -26,7 +14,6 @@ export function LoginPage() {
 	const location = useLocation();
 	const { data: me } = useMe();
 	const login = useLogin();
-	const eligibility = useRestoreEligibility();
 	const setupStatus = useSetupStatus();
 
 	// If already logged in, hop straight to the destination.
@@ -108,14 +95,6 @@ export function LoginPage() {
 							</Button>
 						</Stack>
 					</form>
-					{eligibility.data?.fresh && (
-						<Text size="xs" c="dimmed" ta="center">
-							{t('login.restore_hint')}{' '}
-							<Anchor component={Link} to="/restore">
-								{t('login.restore_link')}
-							</Anchor>
-						</Text>
-					)}
 				</Stack>
 			</Card>
 		</Center>

@@ -231,6 +231,16 @@ describe('nginx host template', () => {
 			expect(locationLine).toBe('    location /abcdefgh {');
 		});
 
+		it('hostname cannot inject directives into server_name or the header comment', async () => {
+			const payload = 'evil.example.com;\n    add_header X-Injected yes;\n    #';
+			const conf = await renderHostConfig({ ...baseHost, hostname: payload });
+			expect(conf).not.toContain('add_header X-Injected');
+			const serverName = conf.split('\n').find((l) => l.trim().startsWith('server_name '));
+			expect(serverName?.trim()).toBe('server_name evil.example.comadd_headerX-Injectedyes;');
+			// The comment stays a single line.
+			expect(conf.split('\n').filter((l) => l.includes('# Host #')).length).toBe(1);
+		});
+
 		it('forward_host cannot terminate the upstream directive', async () => {
 			const payload = '127.0.0.1; } server { listen 1234; #';
 			const conf = await renderHostConfig({ ...baseHost, forward_host: payload });

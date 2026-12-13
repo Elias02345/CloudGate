@@ -96,10 +96,12 @@ Read this before the manifest section below, which describes a design that is
 - The release tarball is downloaded from the GitHub release for the pinned tag.
 - Its **SHA256 is mandatory**: a missing or mismatching checksum aborts the
   install. (`services/updater.ts`)
-- Its GPG signature is verified **only if present**. Releases are not signed
-  yet — `GPG_PRIVATE_KEY` is not set in CI — so today this warns and continues.
-  Enforcing it needs that secret plus the public key shipped at
-  `/app/keys/release.pub`.
+- Its GPG signature is **mandatory as soon as the image ships the release
+  public key** (`docker/keys/release.pub` → `/app/keys/release.pub`); images
+  without that key verify a signature only if one is present. Releases are not
+  signed yet — `GPG_PRIVATE_KEY` is not set in CI — and `release.yml` refuses to
+  publish an unsigned release once the key is committed. Never commit the key
+  without the CI secrets: updates from those images would refuse to install.
 - The target version must match a strict SemVer pattern, checked in the API,
   in the updater, and again in `docker/apply-update.sh`.
 - `apply-update.sh` snapshots `/app`, swaps it, migrates, health-checks, and

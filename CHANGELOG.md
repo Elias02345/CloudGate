@@ -9,6 +9,82 @@ _Nothing yet._
 
 ---
 
+## [0.10.1] — 2026-12-13
+
+Security release. Fixes every finding of the December 2026 security audit and
+penetration test. Updating is recommended for every installation.
+
+### Security
+
+- **Backup restore is hardened against hostile archives.** `tar` is upgraded to
+  8.x (fixes 22 advisories, including symlink extraction escapes on Linux). On
+  top of that, a restore now authenticates the whole backup before extracting
+  anything and rejects any archive that contains links, devices, absolute
+  paths, `..`, or files outside the paths a CloudGate backup holds. Archive
+  owners are never applied.
+- **No unauthenticated restore any more.** `POST /api/restore/first-run` (which
+  could never actually run) and the public `GET /api/restore/eligibility` probe
+  are removed. On a fresh install, finish the setup, then restore on the Backup
+  page.
+- **Recovery UI needs a token.** Every Recovery UI action requires a token that
+  is printed to the container log on start (`docker logs cloudgate`, line
+  `[recovery-ui] Recovery token: …`) and written to `/data/.recovery-token`. In
+  recovery mode, nginx answers only loopback/LAN addresses and refuses requests
+  that came through a Cloudflare tunnel. Restoring a DB snapshot that is older
+  than the live database asks for a second confirmation. The Recovery UI no
+  longer runs as root unless `/data` itself is root-owned.
+- **Passwords no longer leak into the log through malformed requests.** A
+  request with broken JSON used to be logged together with its raw body
+  (passwords, backup passphrases) and answered with 500. It is now answered
+  with 400 and logged without the body. Credentials in query strings (such as
+  the SSE ticket) are redacted in the request log.
+- **Audit-log IP addresses can no longer be forged** with a client-supplied
+  `X-Forwarded-For` header.
+- **AI assistant tools enforce ownership** like the HTTP routes do, and
+  deleting a host through the assistant always needs your confirmation (and the
+  exact hostname), even in autonomous mode.
+- **Certificate issuance is ownership-scoped**: only the owner of a host can
+  issue its certificate, using only their own Cloudflare zones.
+- Host configs: a hostname is sanitised before it is written into an nginx
+  config, like every other field already was.
+- Backup/restore key derivation no longer blocks the server, and both
+  endpoints are rate-limited.
+- The self-updater requires a valid GPG signature on every update as soon as
+  the image ships the release public key. Release images now carry SLSA build
+  provenance and an SBOM. Base images are pinned by digest.
+- The installer (`install/lxc-install.sh`) installs a fixed release instead of
+  `:latest`, builds from the release tag instead of `main`, and starts the
+  container with `no-new-privileges` and a minimal capability set.
+  `docker/docker-compose.yml` uses the same capability set.
+- Store publishing no longer exposes its token to upstream store validators.
+- The frontend no longer ships source maps.
+
+### Changed
+
+- New backups use format v2 (PBKDF2-SHA256 with 600 000 iterations, recorded in
+  the file). Backups from older versions still restore. **A backup made by
+  0.10.1 cannot be restored by 0.10.0 or older.**
+- Backup restores of real-sized backups work again: nginx accepted only 1 MB,
+  the restore endpoint now accepts up to 200 MB as intended.
+- After a restore, CloudGate restarts itself to load the restored data (inside
+  the official image); you log in again.
+- Audit-log entries older than 365 days are pruned daily. Set
+  `CLOUDGATE_AUDIT_RETENTION_DAYS=0` to keep them forever, or another number of
+  days.
+- Read-scope API keys may now mint SSE tickets (`POST /api/events/ticket`) to
+  follow the live event stream.
+- Malformed JSON requests answer 400 instead of 500.
+
+### Fixed
+
+- Certificate expiry dates are read from the issued certificate instead of
+  being assumed as 90 days.
+- A failed backup export no longer appends a JSON error to a started download.
+- The update history is read from the end of the file instead of loading it
+  whole on every request.
+
+---
+
 ## [0.10.0] — 2026-12-01
 
 ### Added

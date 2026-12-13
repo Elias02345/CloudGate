@@ -45,7 +45,6 @@ import { LoginPage } from './pages/LoginPage.js';
 import { OnboardingPage } from './pages/OnboardingPage.js';
 import { PasswordChangePage } from './pages/PasswordChangePage.js';
 import { PlayitPage } from './pages/PlayitPage.js';
-import { RestorePage } from './pages/RestorePage.js';
 import { SettingsPage } from './pages/SettingsPage.js';
 import { SetupPage } from './pages/SetupPage.js';
 import { TunnelsPage } from './pages/TunnelsPage.js';
@@ -198,7 +197,7 @@ export function App() {
 						<Routes>
 							<Route path="/login" element={<LoginPage />} />
 							<Route path="/setup" element={<SetupPage />} />
-							<Route path="/restore" element={<RestorePage />} />
+							<Route path="/restore" element={<Navigate to="/backup" replace />} />
 							<Route
 								path="/onboarding"
 								element={

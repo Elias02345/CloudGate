@@ -12,7 +12,10 @@
 # -----------------------------------------------------------------------------
 # Stage 1: builder
 # -----------------------------------------------------------------------------
-FROM node:26-trixie-slim AS builder
+# Base images are pinned by digest (multi-arch index), not just by tag: a tag
+# can be repointed under us. Dependabot's docker ecosystem bumps tag + digest
+# together.
+FROM node:26-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS builder
 
 WORKDIR /build
 
@@ -47,7 +50,7 @@ RUN pnpm --filter @cloudgate/backend deploy --legacy --prod /deploy/backend && \
 # -----------------------------------------------------------------------------
 # Stage 2: runtime
 # -----------------------------------------------------------------------------
-FROM debian:trixie-slim AS runtime
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
 
 
 ARG S6_OVERLAY_VERSION=3.2.3.2
@@ -148,8 +151,9 @@ RUN mkdir -p /var/log/nginx /var/lib/nginx /run/nginx \
 
 # Unprivileged account for the recovery UI.
 #
-# The recovery UI has no authentication of its own — it has to work when the
-# backend, and therefore auth, is broken — and it can move /data aside or
+# The recovery UI cannot use the backend's login — it has to work when the
+# backend, and therefore auth, is broken; a startup token printed to the
+# container log is its only credential — and it can move /data aside or
 # restore a database over the live one. That is the service where an
 # unexpected bug is least acceptable as root, and the only one that can drop
 # privileges cheaply: it touches nothing but /data.
