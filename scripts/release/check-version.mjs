@@ -24,10 +24,23 @@ export const CHECKED_FILES = [
   'packages/frontend/package.json',
   'packages/shared/package.json',
   'packages/backend/.version',
+  // Files users copy or curl: they pin a release tag and must not drift
+  // (the compose file once kept pointing at an older release for a whole cycle).
+  'docker/docker-compose.yml',
+  'install/lxc-install.sh',
 ];
 
+/** Version pins inside non-package files, by path. */
+const PIN_PATTERNS = {
+  'docker/docker-compose.yml': /ghcr\.io\/elias02345\/cloudgate:v(\d+\.\d+\.\d+)/,
+  'install/lxc-install.sh': /CG_VERSION="\$\{CG_VERSION:-v(\d+\.\d+\.\d+)\}"/,
+};
+
 export function extractVersion(relPath, content) {
-  return relPath.endsWith('.json') ? JSON.parse(content).version : content.trim();
+  if (relPath.endsWith('.json')) return JSON.parse(content).version;
+  const pattern = PIN_PATTERNS[relPath];
+  if (pattern) return pattern.exec(content)?.[1] ?? '(no version pin found)';
+  return content.trim();
 }
 
 /** Pure comparison — no filesystem access, easy to unit test. */
@@ -64,7 +77,9 @@ function main() {
     return;
   }
 
-  console.log(`OK: package.json, backend, frontend, shared and backend/.version all report ${expected}`);
+  console.log(
+    `OK: package.json, backend, frontend, shared, backend/.version, compose and installer pins all report ${expected}`
+  );
   console.log('(packages/recovery-ui is versioned independently and is not checked here.)');
 }
 

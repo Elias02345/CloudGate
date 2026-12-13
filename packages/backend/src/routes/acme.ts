@@ -8,6 +8,7 @@
  * local_nginx host. Renewals happen automatically via the cron in acme.ts.
  */
 
+import { HostnameRegex } from '@cloudgate/shared';
 import { Router, type Router as RouterType } from 'express';
 import { z } from 'zod';
 import { getDb } from '../db/db.js';
@@ -15,12 +16,18 @@ import { childLogger } from '../logger.js';
 import { requireAuth, requirePasswordSet } from '../middleware/auth.js';
 import { acquireCert } from '../services/acme.js';
 import { writeHostConfig } from '../services/nginx-config.js';
+import { ownsHost } from './hosts.js';
 
 const log = childLogger('routes:acme');
 export const acmeRouter: RouterType = Router();
 
 const IssueSchema = z.object({
-	hostname: z.string().min(3),
+	hostname: z
+		.string()
+		.min(3)
+		.max(253)
+		.regex(HostnameRegex, 'hostname must be a valid DNS name')
+		.transform((h) => h.toLowerCase()),
 	staging: z.boolean().optional(),
 });
 
@@ -50,13 +57,18 @@ acmeRouter.post('/issue', requireAuth, requirePasswordSet, async (req, res) => {
 		.where('hostname', hostname)
 		.andWhere('mode', 'local_nginx')
 		.first();
-	if (!host) {
+	// Same ownership rule as every other host route — and the same 404 for
+	// "does not exist" and "belongs to someone else". Issuance overwrites the
+	// host's cert fields, re-renders its nginx config and spends the domain's
+	// shared Let's Encrypt quota, so it is not something any user may trigger
+	// for any host.
+	if (!host || !(await ownsHost(req.user.id, host.id))) {
 		res.status(404).json({ error: 'No local_nginx host with that hostname', code: 'NOT_FOUND' });
 		return;
 	}
 
 	try {
-		const result = await acquireCert(hostname, { staging });
+		const result = await acquireCert(hostname, { staging, userId: req.user.id });
 		const meta: Record<string, unknown> = (() => {
 			try {
 				return typeof host.meta === 'string' ? JSON.parse(host.meta) : {};

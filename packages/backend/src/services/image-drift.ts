@@ -18,6 +18,12 @@
  *   admin password or move /data aside. An installation that self-updated past
  *   0.3.2 is running fixed code behind an unfixed proxy, and is still exposed.
  *
+ *   0.10.1 hardened both nginx configs: normal mode stops passing a
+ *   client-supplied X-Forwarded-For on (forgeable audit-log IPs) and lets
+ *   real-sized backup restores through; recovery mode answers only LAN
+ *   sources and never tunnel traffic. The recovery token itself lives in
+ *   /app/recovery-ui and does arrive with a self-update.
+ *
  * There is no way for the updater to close that from inside `/app`. What it
  * can do is say so, loudly and specifically, instead of letting the release
  * notes imply a fix that did not arrive. `docker compose pull` is the remedy.
@@ -28,8 +34,12 @@ import { childLogger } from '../logger.js';
 
 const log = childLogger('image-drift');
 
-/** Where the image keeps the nginx config the s6 service copies into place. */
+/** Where the image keeps the nginx configs the s6 service copies into place. */
 const NORMAL_MODE_NGINX_CONF = '/etc/nginx-cloudgate/cloudgate.conf';
+const RECOVERY_MODE_NGINX_CONF = '/etc/nginx-cloudgate/recovery.conf';
+
+const PULL_REMEDY =
+	'Updating through the UI cannot replace this file. Pull a new container image (docker compose pull) and recreate the container.';
 
 export interface ImageDrift {
 	/** True when the running image predates a fix that only an image can carry. */
@@ -64,7 +74,26 @@ export function driftProblemsInNginxConf(conf: string): string[] {
 		);
 	}
 
+	// 0.10.1: the client address is derived by nginx ($cg_client_ip) instead
+	// of appending to whatever X-Forwarded-For the client sent, and
+	// /api/restore gets a body limit that fits a real backup.
+	if (!/\$cg_client_ip/.test(conf) || !/location\s*=\s*\/api\/restore\b/.test(conf)) {
+		problems.push(
+			'The container image passes a client-supplied X-Forwarded-For header to the backend (audit-log IP addresses can be forged) and limits backup restores to 1 MB. ' +
+				PULL_REMEDY
+		);
+	}
+
 	return problems;
+}
+
+/** Same idea for the recovery-mode config (0.10.1: LAN-only, no tunnel traffic). */
+export function driftProblemsInRecoveryConf(conf: string): string[] {
+	if (/deny\s+all\s*;/.test(conf) && /\$http_cf_connecting_ip/.test(conf)) return [];
+	return [
+		'In recovery mode the container image serves the Recovery UI to any address, including requests that arrive through a Cloudflare tunnel (the Recovery UI still requires its startup token). ' +
+			PULL_REMEDY,
+	];
 }
 
 let cached: ImageDrift | null = null;
@@ -86,6 +115,13 @@ export function checkImageDrift(): ImageDrift {
 			problems.push(...driftProblemsInNginxConf(readFileSync(NORMAL_MODE_NGINX_CONF, 'utf8')));
 		} catch (err) {
 			log.warn({ err: (err as Error).message }, 'Could not read the image nginx config');
+		}
+	}
+	if (existsSync(RECOVERY_MODE_NGINX_CONF)) {
+		try {
+			problems.push(...driftProblemsInRecoveryConf(readFileSync(RECOVERY_MODE_NGINX_CONF, 'utf8')));
+		} catch (err) {
+			log.warn({ err: (err as Error).message }, 'Could not read the image recovery nginx config');
 		}
 	}
 

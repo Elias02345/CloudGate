@@ -45,6 +45,10 @@ const ConfigSchema = z.object({
 	CLOUDGATE_GITHUB_TOKEN: z.string().optional(),
 	CLOUDGATE_DISABLE_UPDATES: envBoolean(false),
 
+	// Audit-log retention in days; entries older than this are pruned once a
+	// day. 0 keeps the audit log forever (the behaviour before v0.10.1).
+	CLOUDGATE_AUDIT_RETENTION_DAYS: z.coerce.number().int().min(0).max(36500).default(365),
+
 	// Recovery / debug
 	CLOUDGATE_RECOVERY_MODE: envBoolean(false),
 });

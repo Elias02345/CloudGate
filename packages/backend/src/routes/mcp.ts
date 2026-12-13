@@ -181,6 +181,9 @@ mcpRouter.use((req, res, next) => {
 	next();
 });
 
+// No credentials at all → 401 from requireAuth (inside requirePasswordSet),
+// which is what MCP clients expect to start their auth flow. This 403 is for
+// a caller that IS authenticated, but with a browser session instead of a key.
 mcpRouter.use(requirePasswordSet, (req, res, next) => {
 	if (!req.apiKey) {
 		res.status(403).json({ error: 'MCP requires an API key (cgk_…)', code: 'API_KEY_REQUIRED' });

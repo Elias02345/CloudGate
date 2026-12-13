@@ -129,14 +129,20 @@ else
 fi
 
 echo "--- running upstream validator ($STORE) ---"
+# The validator is the UPSTREAM store's code (and, for Umbrel, its npm
+# dependencies with their install scripts). It must not see the publish token:
+# run it with every credential variable removed from its environment. The
+# token is only needed again for the gh/git push steps below.
+without_tokens() { env -u GH_TOKEN -u GITHUB_TOKEN -u STORE_PUBLISH_TOKEN "$@"; }
 case "$STORE" in
   umbrel)
-    npm ci --silent
-    npm run lint:apps -- cloudgate --check-images
+    without_tokens npm ci --silent
+    without_tokens npm run lint:apps -- cloudgate --check-images
     ;;
   zimaos)
-    python3 -c "import yaml" 2>/dev/null || pip install --quiet --disable-pip-version-check PyYAML
-    python3 .github/actions/validate-compose/scripts/validate_compose.py \
+    without_tokens python3 -c "import yaml" 2>/dev/null \
+      || without_tokens pip install --quiet --disable-pip-version-check PyYAML
+    without_tokens python3 .github/actions/validate-compose/scripts/validate_compose.py \
       --app-path CloudGate --report-json out/validation-report.json
     ;;
 esac

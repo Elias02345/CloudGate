@@ -10,7 +10,7 @@
 
 import compression from 'compression';
 import cors from 'cors';
-import express, { type ErrorRequestHandler, type RequestHandler } from 'express';
+import express, { type RequestHandler } from 'express';
 import helmet from 'helmet';
 // pino-http exports a CJS function; the TS namespace-as-default makes it look non-callable.
 // biome-ignore lint/suspicious/noExplicitAny: CJS/ESM interop with pino-http
@@ -24,6 +24,7 @@ import { getConfig, VERSION } from './config.js';
 import { closeDb } from './db/db.js';
 import { childLogger, installFatalHandlers, logger } from './logger.js';
 import { looksLikeApiKey, tryApiKey } from './middleware/api-key.js';
+import { errorHandler } from './middleware/error-handler.js';
 import { INTERNAL_HEADER } from './middleware/internal-call.js';
 import { apiKeyLimiter, globalLimiter } from './middleware/rate-limit.js';
 import { readScopeGuard } from './middleware/scope-guard.js';
@@ -49,9 +50,11 @@ import { totpRouter } from './routes/totp.js';
 import { tunnelsRouter } from './routes/tunnels.js';
 import { updatesRouter } from './routes/updates.js';
 import { initRenewalCron } from './services/acme.js';
+import { initAuditRetention } from './services/audit.js';
 import { verifyKeyOrSeed } from './services/crypto.js';
 import { startHostGateway } from './services/host-gateway.js';
 import { checkImageDrift } from './services/image-drift.js';
+import { redactQuerySecrets } from './services/log-hygiene.js';
 import { init as initTunnelManager } from './services/tunnel-manager.js';
 import { init as initUpdater } from './services/updater.js';
 
@@ -156,6 +159,16 @@ async function main(): Promise<void> {
 				],
 				censor: '[redacted]',
 			},
+			serializers: {
+				// The SSE ticket rides ?ticket= (EventSource cannot set headers).
+				// It is a 60-second, audience-bound credential by design, but there
+				// is no reason to keep even that in an append-only log — nor any
+				// other credential a client puts in a query string.
+				req: (req: { url?: string }) => {
+					if (typeof req.url === 'string') req.url = redactQuerySecrets(req.url);
+					return req;
+				},
+			},
 		})
 	);
 
@@ -208,6 +221,7 @@ async function main(): Promise<void> {
 	);
 	void initUpdater().catch((err) => log.warn({ err: (err as Error).message }, 'Updater init failed'));
 	initRenewalCron();
+	initAuditRetention();
 
 	app.get('/api', (_req, res) => {
 		res.json({
@@ -217,10 +231,6 @@ async function main(): Promise<void> {
 		});
 	});
 
-	const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
-		log.error({ err }, 'Unhandled error in request');
-		res.status(500).json({ error: 'Internal Server Error', code: 'INTERNAL' });
-	};
 	app.use(errorHandler);
 
 	const server = app.listen(cfg.PORT, cfg.BIND_ADDRESS, () => {

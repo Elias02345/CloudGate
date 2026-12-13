@@ -69,6 +69,10 @@
    installation. Removed in 0.3.2. It must not come back: see the comment in
    `docker/nginx/cloudgate.conf` and the detector in
    `packages/backend/src/services/image-drift.ts`.
+   Since 0.10.1 every Recovery UI API call needs a startup token (printed to
+   the container log and written to `/data/.recovery-token`), and
+   `recovery.conf` serves only loopback/LAN sources and refuses requests that
+   arrived through a Cloudflare tunnel (`CF-Connecting-IP`).
 
 ## Why two UIs?
 

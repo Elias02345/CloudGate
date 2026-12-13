@@ -74,6 +74,13 @@ describe('backup roundtrip', () => {
 			end() {
 				/* noop */
 			},
+			once(_event: string, cb: () => void) {
+				cb();
+				return this;
+			},
+			destroy(err?: Error) {
+				throw err ?? new Error('response destroyed');
+			},
 			json(_payload: unknown) {
 				/* error path */
 			},
@@ -105,16 +112,18 @@ describe('backup roundtrip', () => {
 		const full = Buffer.concat(chunks);
 		expect(full.length).toBeGreaterThan(64);
 
-		// Parse header: magic(8) + version(1) + salt(16) + iv(12) + ciphertext... + tag(16)
+		// Parse v2 header: magic(8) + version(1) + iterations(4) + salt(16) + iv(12) + ciphertext... + tag(16)
 		const MAGIC = Buffer.from('CGBACKUP', 'utf8');
 		expect(full.subarray(0, 8).equals(MAGIC)).toBe(true);
-		expect(full[8]).toBe(1);
-		const salt = full.subarray(9, 25);
-		const iv = full.subarray(25, 37);
+		expect(full[8]).toBe(2);
+		const iterations = full.readUInt32BE(9);
+		expect(iterations).toBeGreaterThanOrEqual(600_000);
+		const salt = full.subarray(13, 29);
+		const iv = full.subarray(29, 41);
 		const tag = full.subarray(full.length - 16);
-		const ciphertext = full.subarray(37, full.length - 16);
+		const ciphertext = full.subarray(41, full.length - 16);
 
-		const key = pbkdf2Sync(passphrase, salt, 200_000, 32, 'sha256');
+		const key = pbkdf2Sync(passphrase, salt, iterations, 32, 'sha256');
 		const decipher = createDecipheriv('aes-256-gcm', key, iv);
 		decipher.setAuthTag(tag);
 		const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
@@ -125,6 +134,23 @@ describe('backup roundtrip', () => {
 		expect(asText).toContain('nginx/custom/marker.conf');
 		expect(asText).toContain('db/db.sqlite');
 		expect(asText).toContain('secrets/encryption.key');
+
+		// And the export restores cleanly through the hardened restore path
+		// into a fresh data dir (no symlinks, no out-of-set entries).
+		const restoreDir = mkdtempSync(join(tmpdir(), 'cloudgate-backup-rt-restore-'));
+		const prev = process.env.CLOUDGATE_DATA_DIR;
+		try {
+			process.env.CLOUDGATE_DATA_DIR = restoreDir;
+			const { restoreFromBuffer } = await import('../src/services/restore.js');
+			const result = await restoreFromBuffer(full, passphrase);
+			expect(result.files).toBeGreaterThan(2);
+			expect(readFileSync(join(restoreDir, 'nginx', 'custom', 'marker.conf'), 'utf8')).toBe(
+				'server { # marker }'
+			);
+		} finally {
+			process.env.CLOUDGATE_DATA_DIR = prev;
+			rmSync(restoreDir, { recursive: true, force: true });
+		}
 	});
 
 	it('rejects wrong passphrase on decrypt', () => {

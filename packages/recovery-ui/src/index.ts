@@ -8,8 +8,8 @@
  * when the backend cannot import its own files.
  */
 
-import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { copyFile, readdir, readFile, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import express from 'express';
@@ -17,9 +17,48 @@ import express from 'express';
 const PORT = Number.parseInt(process.env.RECOVERY_PORT ?? '80', 10);
 const DATA_DIR = process.env.CLOUDGATE_DATA_DIR ?? '/data';
 
+/**
+ * Recovery token.
+ *
+ * This service cannot use the backend's login (the backend is what is
+ * broken), and its confirmation phrases are public literals. So every /api/*
+ * call needs a secret generated at startup: printed once to the container log
+ * (`docker logs cloudgate`) and written to /data/.recovery-token (0600) for
+ * operators with a shell. The page asks for it and sends it as a header; it is
+ * never rendered into the HTML, because the page itself is served without a
+ * gate. An operator may preset it with CLOUDGATE_RECOVERY_TOKEN (≥ 16 chars).
+ */
+function resolveRecoveryToken(): string {
+	const preset = process.env.CLOUDGATE_RECOVERY_TOKEN?.trim();
+	if (preset && preset.length >= 16) return preset;
+	return randomBytes(16).toString('hex');
+}
+const RECOVERY_TOKEN = resolveRecoveryToken();
+const TOKEN_DIGEST = createHash('sha256').update(RECOVERY_TOKEN).digest();
+
+function tokenMatches(candidate: string | undefined): boolean {
+	if (!candidate) return false;
+	const digest = createHash('sha256').update(candidate).digest();
+	return timingSafeEqual(digest, TOKEN_DIGEST);
+}
+
+function requireRecoveryToken(req: express.Request, res: express.Response, next: express.NextFunction): void {
+	if (!tokenMatches(req.header('x-cloudgate-recovery-token'))) {
+		res.status(401).json({
+			error:
+				'Recovery token required. Find it in the container log (docker logs cloudgate) or in /data/.recovery-token.',
+			code: 'RECOVERY_TOKEN_REQUIRED',
+		});
+		return;
+	}
+	next();
+}
+
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json());
+// Token first: an unauthenticated request is refused before its body is read.
+app.use('/api', requireRecoveryToken);
+app.use(express.json({ limit: '16kb' }));
 
 /**
  * Cross-site guard for the destructive endpoints.
@@ -161,7 +200,7 @@ app.get('/api/backups', (_req, res) => {
 });
 
 app.post('/api/restore-db', blockCrossSite, async (req, res) => {
-	const body = req.body as { name?: string; confirm?: string };
+	const body = req.body as { name?: string; confirm?: string; force?: boolean };
 	if (!body?.name) {
 		res.status(400).json({ error: 'Missing "name"' });
 		return;
@@ -181,6 +220,15 @@ app.post('/api/restore-db', blockCrossSite, async (req, res) => {
 	const dst = join(DATA_DIR, 'db', 'db.sqlite');
 	if (!existsSync(src)) {
 		res.status(404).json({ error: 'Backup not found' });
+		return;
+	}
+	// Overwriting a newer live DB with an older snapshot silently loses
+	// everything written since. Require an explicit second confirmation.
+	if (existsSync(dst) && body.force !== true && statSync(src).mtimeMs < statSync(dst).mtimeMs) {
+		res.status(409).json({
+			error: 'This backup is older than the current database — restoring it discards newer changes.',
+			code: 'BACKUP_OLDER_THAN_LIVE_DB',
+		});
 		return;
 	}
 	try {
@@ -283,6 +331,12 @@ app.post('/api/hard-reset', blockCrossSite, (req, res) => {
 // it must not be reachable from other containers on the Docker network.
 app.listen(PORT, '127.0.0.1', () => {
 	console.log(`[recovery-ui] Listening on port ${PORT}, DATA_DIR=${DATA_DIR}`);
+	console.log(`[recovery-ui] Recovery token: ${RECOVERY_TOKEN}`);
+	try {
+		writeFileSync(join(DATA_DIR, '.recovery-token'), `${RECOVERY_TOKEN}\n`, { mode: 0o600 });
+	} catch {
+		/* /data may be unwritable in exactly the failure this UI exists for — the log line is enough */
+	}
 });
 
 // ---------------------------------------------------------------------------
@@ -304,9 +358,6 @@ async function readTextIfExists(path: string): Promise<string | null> {
 		return null;
 	}
 }
-
-// Touch unused import — keep available for future endpoints
-void rmSync;
 
 function renderPage(nonce: string): string {
 	return `<!doctype html>
@@ -350,6 +401,16 @@ function renderPage(nonce: string): string {
     <span class="badge">Recovery Mode</span>
     <h1>CloudGate could not start normally</h1>
     <p class="muted">The main backend service failed to come up. Your data in <code>/data</code> is untouched.</p>
+
+    <div class="card">
+      <h2>Recovery token</h2>
+      <p class="muted">Every action here needs the one-time token printed in the container log
+        (<code>docker logs cloudgate</code>, line <code>[recovery-ui] Recovery token: …</code>)
+        or stored in <code>/data/.recovery-token</code>.</p>
+      <p><input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="recovery token"
+        style="width: 100%; max-width: 420px; padding: 8px; background: #0a0a0a; color: #e0e0e0; border: 1px solid #2a2a2a; border-radius: 4px;">
+        <button id="token-save">Unlock</button></p>
+    </div>
 
     <div class="card">
       <h2>Status</h2>
@@ -406,16 +467,34 @@ function renderPage(nonce: string): string {
   </div>
 
 <script nonce="${nonce}">
-fetch('/api/status').then(r => r.json()).then(s => {
-  document.getElementById('status').textContent = JSON.stringify(s, null, 2);
-}).catch(e => {
-  document.getElementById('status').textContent = 'Could not fetch status: ' + e.message;
+// The token lives only in this tab's sessionStorage and rides a header —
+// never a URL, never a cookie (a cookie would be sent cross-site).
+function token() { return sessionStorage.getItem('cg-recovery-token') || ''; }
+function api(path, opts) {
+  opts = opts || {};
+  opts.headers = Object.assign({}, opts.headers || {}, { 'X-Cloudgate-Recovery-Token': token() });
+  return fetch(path, opts);
+}
+document.getElementById('token').value = token();
+document.getElementById('token-save').addEventListener('click', function () {
+  sessionStorage.setItem('cg-recovery-token', document.getElementById('token').value.trim());
+  loadStatus();
+  loadBackups();
 });
+
+function loadStatus() {
+  api('/api/status').then(r => r.json()).then(s => {
+    document.getElementById('status').textContent = JSON.stringify(s, null, 2);
+  }).catch(e => {
+    document.getElementById('status').textContent = 'Could not fetch status: ' + e.message;
+  });
+}
+loadStatus();
 
 function loadLog(name) {
   const el = document.getElementById('log');
   el.textContent = 'loading ' + name + '…';
-  fetch('/api/logs/' + name).then(r => {
+  api('/api/logs/' + encodeURIComponent(name)).then(r => {
     if (!r.ok) return r.json().then(j => Promise.reject(new Error(j.error)));
     return r.text();
   }).then(text => {
@@ -430,8 +509,9 @@ function loadLog(name) {
 // quote ran as script on the one page that can wipe /data without a login.
 function loadBackups() {
   const el = document.getElementById('backups');
-  fetch('/api/backups').then(r => r.json()).then(j => {
+  api('/api/backups').then(r => r.json()).then(j => {
     el.textContent = '';
+    if (!j.backups) { el.textContent = j.error || 'Unavailable'; return; }
     if (!j.backups.length) {
       const empty = document.createElement('p');
       empty.className = 'muted';
@@ -472,15 +552,19 @@ for (const button of document.querySelectorAll('button[data-log]')) {
 document.getElementById('soft-reset').addEventListener('click', doSoftReset);
 document.getElementById('hard-reset').addEventListener('click', doHardReset);
 
-function restoreDb(name) {
+function restoreDb(name, force) {
   const phrase = prompt('This will OVERWRITE the current database with ' + name +
     '.\\nType exactly:  I-UNDERSTAND  to proceed.');
   if (phrase !== 'I-UNDERSTAND') return;
-  fetch('/api/restore-db', {
+  api('/api/restore-db', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, confirm: phrase })
+    body: JSON.stringify({ name, confirm: phrase, force: force === true })
   }).then(r => r.json()).then(j => {
+    if (j.code === 'BACKUP_OLDER_THAN_LIVE_DB') {
+      if (confirm(j.error + '\\n\\nRestore it anyway?')) restoreDb(name, true);
+      return;
+    }
     if (j.ok) {
       alert('Restored: ' + j.restored + '\\n\\nNow run: docker restart cloudgate');
     } else {
@@ -492,7 +576,7 @@ function restoreDb(name) {
 function doSoftReset() {
   const phrase = prompt('Soft reset will clear bootstrap markers (your data is kept).\\nType exactly:  I-UNDERSTAND');
   if (phrase !== 'I-UNDERSTAND') return;
-  fetch('/api/soft-reset', {
+  api('/api/soft-reset', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ confirm: phrase })
@@ -505,7 +589,7 @@ function doHardReset() {
   const phrase = prompt('HARD reset moves /data aside — fresh start.\\n' +
     'Type EXACTLY:  YES-I-WANT-TO-LOSE-ALL-DATA');
   if (phrase !== 'YES-I-WANT-TO-LOSE-ALL-DATA') return;
-  fetch('/api/hard-reset', {
+  api('/api/hard-reset', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ confirm: phrase })
