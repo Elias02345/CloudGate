@@ -73,9 +73,7 @@ export function readBodyLimited(req: Request, limit: number): Promise<Buffer | '
  * back, so it is never stopped there.
  */
 function runningUnderS6(): boolean {
-	return (
-		process.env.CLOUDGATE_RESTART_AFTER_RESTORE !== 'false' && existsSync('/run/service/backend')
-	);
+	return process.env.CLOUDGATE_RESTART_AFTER_RESTORE !== 'false' && existsSync('/run/service/backend');
 }
 
 async function handleRestore(req: Request, res: Response): Promise<void> {
