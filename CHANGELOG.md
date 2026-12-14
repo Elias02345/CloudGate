@@ -9,6 +9,28 @@ _Nothing yet._
 
 ---
 
+## [0.10.2] — 2026-12-14
+
+### Security
+
+- **Updates are now signed.** Releases are signed with the CloudGate release
+  key (ed25519, fingerprint `873B C0DF 0EF1 2215 C94B 4AE1 A6AF B506 3C4A 1E83`).
+  The public key is built into CloudGate itself, so from this version on the
+  self-updater refuses any update without a valid signature — also on
+  installations that only update inside the app. A compromised download or
+  release asset can no longer be installed. The signature is published as
+  `cloudgate-vX.Y.Z.tar.gz.asc`; see `SECURITY.md` to verify it yourself.
+
+### Added
+
+- **Notice for outdated container images.** If this installation updated itself
+  in the app but still runs an older container image, CloudGate now shows a
+  banner on every page: which security fixes are missing and the exact command
+  to get them (Docker Compose, installer script, or your platform's update).
+  It disappears once the new image runs.
+
+---
+
 ## [0.10.1] — 2026-12-13
 
 Security release. Fixes every finding of the December 2026 security audit and

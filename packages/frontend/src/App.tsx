@@ -29,6 +29,7 @@ import { AiChatFab } from './components/AiChat.js';
 import { AppTourProvider } from './components/AppTour.js';
 import { CloudyStage } from './components/cloudy/CloudyStage.js';
 import { CloudyProvider } from './components/cloudy/useCloudy.js';
+import { ImageDriftBanner } from './components/ImageDriftBanner.js';
 import { ProtectedRoute } from './components/ProtectedRoute.js';
 import { UpdateBanner } from './components/UpdateBanner.js';
 import { AiSettingsPage } from './pages/AiSettingsPage.js';
@@ -194,6 +195,7 @@ export function App() {
 					 * longer turns routine navigation into waiting.
 					 */}
 					<AppShell.Main key={location.pathname} className="cg-page">
+						{showShell && <ImageDriftBanner />}
 						<Routes>
 							<Route path="/login" element={<LoginPage />} />
 							<Route path="/setup" element={<SetupPage />} />

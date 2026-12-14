@@ -28,7 +28,7 @@ readonly CG_HTTPS_PORT="${CG_HTTPS_PORT:-443}"
 # moving `:latest`, so a re-run installs exactly what was tested. Bumped with
 # every release (scripts/release/check-version.mjs enforces it). Override with
 # CG_VERSION=vX.Y.Z, or pin a digest with CG_IMAGE=ghcr.io/...@sha256:<digest>.
-readonly CG_VERSION="${CG_VERSION:-v0.10.1}"
+readonly CG_VERSION="${CG_VERSION:-v0.10.2}"
 readonly CG_IMAGE_CANDIDATES=(
   "${CG_IMAGE:-ghcr.io/elias02345/cloudgate:${CG_VERSION}}"
 )

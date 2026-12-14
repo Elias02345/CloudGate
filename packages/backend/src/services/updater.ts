@@ -28,6 +28,7 @@ import { pipeline } from 'node:stream/promises';
 import { dataPath, getConfig, VERSION } from '../config.js';
 import { getDb } from '../db/db.js';
 import { childLogger } from '../logger.js';
+import { RELEASE_PUBLIC_KEY } from '../release-key.js';
 import { record } from './audit.js';
 import { publish } from './events.js';
 
@@ -386,13 +387,16 @@ async function sha256Of(path: string): Promise<string> {
 export const RELEASE_PUBKEY_PATH = '/app/keys/release.pub';
 
 /**
- * Signature enforcement switches on by itself the moment an image ships the
- * release public key: from then on an unsigned or wrongly signed archive is a
- * hard failure, exactly like a missing SHA256. Images without the key keep the
- * SHA256-only behaviour, so no existing install is bricked.
+ * Signature enforcement is on whenever a release public key is known: the one
+ * embedded in this backend (release-key.ts — arrives with a self-update too)
+ * or the one the image ships. From then on an unsigned or wrongly signed
+ * archive is a hard failure, exactly like a missing SHA256.
  */
-export function signatureRequired(pubKeyPath = RELEASE_PUBKEY_PATH): boolean {
-	return existsSync(pubKeyPath);
+export function signatureRequired(
+	embeddedKey: string = RELEASE_PUBLIC_KEY,
+	pubKeyPath = RELEASE_PUBKEY_PATH
+): boolean {
+	return embeddedKey.includes('BEGIN PGP PUBLIC KEY BLOCK') || existsSync(pubKeyPath);
 }
 
 function runGpg(args: string[]): Promise<{ code: number | null; stderr: string; error?: string }> {
@@ -411,7 +415,6 @@ async function verifyGpgSignature(
 	archivePath: string,
 	sigPath: string
 ): Promise<{ verified: boolean; reason?: string }> {
-	if (!existsSync(RELEASE_PUBKEY_PATH)) return { verified: false, reason: 'no public key baked in image' };
 	if (!existsSync(sigPath)) return { verified: false, reason: 'no signature file in release' };
 
 	// A private, freshly made keyring + GNUPGHOME per verification (0700) —
@@ -422,7 +425,16 @@ async function verifyGpgSignature(
 		await chmod(home, 0o700);
 		const keyring = join(home, 'release.gpg');
 		const base = ['--homedir', home, '--batch', '--no-default-keyring', '--keyring', keyring];
-		const imp = await runGpg([...base, '--import', RELEASE_PUBKEY_PATH]);
+		// The embedded key is authoritative; the image copy is only a fallback
+		// for a backend built without one.
+		let keyFile = RELEASE_PUBKEY_PATH;
+		if (RELEASE_PUBLIC_KEY.includes('BEGIN PGP PUBLIC KEY BLOCK')) {
+			keyFile = join(home, 'release.pub');
+			await writeFile(keyFile, RELEASE_PUBLIC_KEY, { mode: 0o600 });
+		} else if (!existsSync(keyFile)) {
+			return { verified: false, reason: 'no release public key available' };
+		}
+		const imp = await runGpg([...base, '--import', keyFile]);
 		if (imp.code !== 0) {
 			return {
 				verified: false,
@@ -474,7 +486,7 @@ export async function triggerInstall(targetVersion: string): Promise<void> {
 	const baseUrl = `https://github.com/${cfg.CLOUDGATE_UPDATE_REPO}/releases/download/${targetVersion}`;
 	const archive = `${stagingDir}/cloudgate-${targetVersion}.tar.gz`;
 	const sha = `${archive}.sha256`;
-	const sig = `${archive}.sig`;
+	const sig = `${archive}.asc`;
 
 	try {
 		// ---- Download (heavy step) ----
@@ -516,15 +528,15 @@ export async function triggerInstall(targetVersion: string): Promise<void> {
 		}
 		setStep('download_sha', 1);
 
-		// GPG signature: MANDATORY as soon as this image ships the release
-		// public key (/app/keys/release.pub, from docker/keys/), optional
-		// before that. Releases are signed only once GPG_PRIVATE_KEY /
-		// GPG_PASSPHRASE are set in CI; requiring a signature from an image
-		// that has no key to check it with would brick every existing install.
+		// GPG signature: MANDATORY whenever a release public key is known —
+		// embedded in this backend (release-key.ts, from v0.10.2) or shipped in
+		// the image. Releases are signed in CI with GPG_PRIVATE_KEY.
 		const mustVerify = signatureRequired();
 		setStep('download_sig', 0);
 		try {
-			await downloadFile(`${baseUrl}/cloudgate-${targetVersion}.tar.gz.sig`, sig, cfg.CLOUDGATE_GITHUB_TOKEN);
+			// .asc, never .sig: updaters ≤ 0.10.1 fetch a .sig and abort on it
+			// (no key in their image), so releases publish the signature as .asc.
+			await downloadFile(`${baseUrl}/cloudgate-${targetVersion}.tar.gz.asc`, sig, cfg.CLOUDGATE_GITHUB_TOKEN);
 		} catch (err) {
 			if (mustVerify) {
 				throw new Error(

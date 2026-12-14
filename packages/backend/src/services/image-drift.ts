@@ -41,11 +41,21 @@ const RECOVERY_MODE_NGINX_CONF = '/etc/nginx-cloudgate/recovery.conf';
 const PULL_REMEDY =
 	'Updating through the UI cannot replace this file. Pull a new container image (docker compose pull) and recreate the container.';
 
+/** Stable identifiers, so the web UI can explain each problem in the user's language. */
+export type DriftCode = 'recovery_proxy' | 'frame_headers' | 'nginx_hardening' | 'recovery_vhost';
+
+interface DriftProblem {
+	code: DriftCode;
+	message: string;
+}
+
 export interface ImageDrift {
 	/** True when the running image predates a fix that only an image can carry. */
 	stale: boolean;
 	/** One line per problem found, safe to show an operator verbatim. */
 	problems: string[];
+	/** The same problems as codes, in the same order. */
+	codes: DriftCode[];
 }
 
 /**
@@ -53,14 +63,20 @@ export interface ImageDrift {
  * container. Returns one problem line per outdated thing found.
  */
 export function driftProblemsInNginxConf(conf: string): string[] {
-	const problems: string[] = [];
+	return nginxConfDrift(conf).map((p) => p.message);
+}
+
+function nginxConfDrift(conf: string): DriftProblem[] {
+	const problems: DriftProblem[] = [];
 	// The 0.3.2 fix deleted this location block. Its presence means the image
 	// predates it, whatever /app/.version now says.
 	if (/location\s+\/__recovery\//.test(conf)) {
-		problems.push(
-			'The container image still forwards /__recovery/ to the recovery service, which has no login of its own. ' +
-				'Updating through the UI cannot replace this file. Pull a new container image (docker compose pull) and recreate the container.'
-		);
+		problems.push({
+			code: 'recovery_proxy',
+			message:
+				'The container image still forwards /__recovery/ to the recovery service, which has no login of its own. ' +
+				'Updating through the UI cannot replace this file. Pull a new container image (docker compose pull) and recreate the container.',
+		});
 	}
 	// 0.3.12 added the document's security headers here. nginx serves the
 	// SPA's HTML off disk, so helmet never sees it — an image without this
@@ -68,20 +84,24 @@ export function driftProblemsInNginxConf(conf: string): string[] {
 	// and the whole interface can be framed by any origin while the
 	// operator's token sits in localStorage.
 	if (!/frame-ancestors/.test(conf)) {
-		problems.push(
-			'The container image serves the web UI without a Content-Security-Policy or X-Frame-Options, so any website can load CloudGate in a frame. ' +
-				'These headers live in the nginx config inside the image, which updating through the UI cannot replace. Pull a new container image (docker compose pull) and recreate the container.'
-		);
+		problems.push({
+			code: 'frame_headers',
+			message:
+				'The container image serves the web UI without a Content-Security-Policy or X-Frame-Options, so any website can load CloudGate in a frame. ' +
+				'These headers live in the nginx config inside the image, which updating through the UI cannot replace. Pull a new container image (docker compose pull) and recreate the container.',
+		});
 	}
 
 	// 0.10.1: the client address is derived by nginx ($cg_client_ip) instead
 	// of appending to whatever X-Forwarded-For the client sent, and
 	// /api/restore gets a body limit that fits a real backup.
 	if (!/\$cg_client_ip/.test(conf) || !/location\s*=\s*\/api\/restore\b/.test(conf)) {
-		problems.push(
-			'The container image passes a client-supplied X-Forwarded-For header to the backend (audit-log IP addresses can be forged) and limits backup restores to 1 MB. ' +
-				PULL_REMEDY
-		);
+		problems.push({
+			code: 'nginx_hardening',
+			message:
+				'The container image passes a client-supplied X-Forwarded-For header to the backend (audit-log IP addresses can be forged) and limits backup restores to 1 MB. ' +
+				PULL_REMEDY,
+		});
 	}
 
 	return problems;
@@ -89,10 +109,18 @@ export function driftProblemsInNginxConf(conf: string): string[] {
 
 /** Same idea for the recovery-mode config (0.10.1: LAN-only, no tunnel traffic). */
 export function driftProblemsInRecoveryConf(conf: string): string[] {
+	return recoveryConfDrift(conf).map((p) => p.message);
+}
+
+function recoveryConfDrift(conf: string): DriftProblem[] {
 	if (/deny\s+all\s*;/.test(conf) && /\$http_cf_connecting_ip/.test(conf)) return [];
 	return [
-		'In recovery mode the container image serves the Recovery UI to any address, including requests that arrive through a Cloudflare tunnel (the Recovery UI still requires its startup token). ' +
-			PULL_REMEDY,
+		{
+			code: 'recovery_vhost',
+			message:
+				'In recovery mode the container image serves the Recovery UI to any address, including requests that arrive through a Cloudflare tunnel (the Recovery UI still requires its startup token). ' +
+				PULL_REMEDY,
+		},
 	];
 }
 
@@ -107,25 +135,29 @@ let cached: ImageDrift | null = null;
 export function checkImageDrift(): ImageDrift {
 	if (cached) return cached;
 
-	const problems: string[] = [];
+	const problems: DriftProblem[] = [];
 
 	// Absent outside the container (tests, local dev) — nothing to say then.
 	if (existsSync(NORMAL_MODE_NGINX_CONF)) {
 		try {
-			problems.push(...driftProblemsInNginxConf(readFileSync(NORMAL_MODE_NGINX_CONF, 'utf8')));
+			problems.push(...nginxConfDrift(readFileSync(NORMAL_MODE_NGINX_CONF, 'utf8')));
 		} catch (err) {
 			log.warn({ err: (err as Error).message }, 'Could not read the image nginx config');
 		}
 	}
 	if (existsSync(RECOVERY_MODE_NGINX_CONF)) {
 		try {
-			problems.push(...driftProblemsInRecoveryConf(readFileSync(RECOVERY_MODE_NGINX_CONF, 'utf8')));
+			problems.push(...recoveryConfDrift(readFileSync(RECOVERY_MODE_NGINX_CONF, 'utf8')));
 		} catch (err) {
 			log.warn({ err: (err as Error).message }, 'Could not read the image recovery nginx config');
 		}
 	}
 
-	cached = { stale: problems.length > 0, problems };
+	cached = {
+		stale: problems.length > 0,
+		problems: problems.map((p) => p.message),
+		codes: problems.map((p) => p.code),
+	};
 
 	if (cached.stale) {
 		for (const problem of cached.problems) {

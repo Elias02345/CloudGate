@@ -38,6 +38,15 @@ export interface UpdateStatus {
 	 * install / channel controls have nothing to act on in this state.
 	 */
 	updates_disabled: boolean;
+	/**
+	 * Fixes this installation cannot receive through a self-update, because
+	 * they live in the container image (nginx configs, s6 scripts). Set until
+	 * the operator pulls a new image. Absent on backends older than 0.10.2.
+	 */
+	image_drift?: {
+		stale: boolean;
+		codes: Array<'recovery_proxy' | 'frame_headers' | 'nginx_hardening' | 'recovery_vhost'>;
+	};
 
 	// Fine-grained install progress (only set during downloading/verifying/installing)
 	step?: UpdateStep | null;
