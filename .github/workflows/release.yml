@@ -165,6 +165,11 @@ jobs:
           echo "$GPG_PRIVATE_KEY" | gpg --batch --import
           gpg --list-secret-keys
 
+      # The signature is published as .tar.gz.ASC, deliberately not .sig:
+      # updaters up to v0.10.1 download a .sig when one exists and then abort
+      # because their image has no key to check it with — publishing a .sig
+      # would break in-app updates on every older install. They ignore .asc,
+      # update with SHA256 as before, and enforce signatures from v0.10.2 on.
       - name: Sign release artifact
         if: steps.gpg.outputs.available == 'true'
         env:
@@ -173,8 +178,22 @@ jobs:
           gpg --batch --yes --pinentry-mode loopback \
             --passphrase "$GPG_PASSPHRASE" \
             --detach-sign --armor \
-            --output cloudgate-${{ steps.version.outputs.tag }}.tar.gz.sig \
+            --output cloudgate-${{ steps.version.outputs.tag }}.tar.gz.asc \
             cloudgate-${{ steps.version.outputs.tag }}.tar.gz
+
+      # Every install from v0.10.2 on checks updates against the committed
+      # public key. Prove this signature verifies with exactly that key — a
+      # wrong secret here would otherwise ship releases nobody can install.
+      - name: Verify signature against the committed release key
+        if: steps.gpg.outputs.available == 'true'
+        run: |
+          set -e
+          home="$(mktemp -d)"; chmod 700 "$home"
+          gpg --homedir "$home" --batch --import docker/keys/release.pub
+          gpg --homedir "$home" --batch --verify \
+            cloudgate-${{ steps.version.outputs.tag }}.tar.gz.asc \
+            cloudgate-${{ steps.version.outputs.tag }}.tar.gz
+          rm -rf "$home"
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -183,8 +202,8 @@ jobs:
           path: |
             cloudgate-${{ steps.version.outputs.tag }}.tar.gz
             cloudgate-${{ steps.version.outputs.tag }}.tar.gz.sha256
-            cloudgate-${{ steps.version.outputs.tag }}.tar.gz.sig
-          if-no-files-found: ignore # .sig is optional (no GPG secrets configured)
+            cloudgate-${{ steps.version.outputs.tag }}.tar.gz.asc
+          if-no-files-found: ignore # .asc is optional (no GPG secrets configured)
           retention-days: 7
 
   # Builds and pushes the version-tagged image only. :latest / :main are

@@ -747,5 +747,19 @@
     "hint_java": "TCP via playit. Without a domain players paste the free playit address shown after deploy (Java players can leave out the port; playit publishes its own SRV record). With a domain, an SRV record lets players join with just your hostname.",
     "hint_bedrock": "UDP via playit. Bedrock cannot read SRV — players must enter the assigned host:port directly. CloudGate shows the exact string to copy after deploy.",
     "srv_join": "{{hostname}} (SRV → {{target}}:{{port}})"
+  },
+  "image_drift": {
+    "title": "Your CloudGate container image is out of date",
+    "intro": "CloudGate updated itself, but some security fixes live in the container image, and an update inside CloudGate cannot replace them. Until you pull the new image, this installation is missing:",
+    "problem": {
+      "recovery_proxy": "The Recovery UI is reachable from the normal web interface.",
+      "frame_headers": "Protection against other websites embedding CloudGate in a frame.",
+      "nginx_hardening": "Protection against forged IP addresses in the audit log, and backup restores larger than 1 MB.",
+      "recovery_vhost": "In recovery mode: access restricted to your local network, with tunnel traffic blocked."
+    },
+    "compose": "Installed with Docker Compose: run this in the folder that holds your docker-compose.yml:",
+    "installer": "Installed with the CloudGate installer script: run it again (it keeps your data):",
+    "platform": "Update CloudGate through your platform: Unraid → Docker → Update, TrueNAS → Apps → Update, Umbrel or ZimaOS → App Store.",
+    "data_safe": "Your data in /data (or the cloudgate-data volume) stays as it is. This notice disappears once the new image is running."
   }
 }
