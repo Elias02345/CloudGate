@@ -85,7 +85,9 @@ That's it. CloudGate manages keys, secrets, and updates automatically.
 
 ### Install from an app store
 
-Packages for **Unraid, TrueNAS, Umbrel and ZimaOS** are prepared in [`packaging/`](packaging/) and listings are pending review with each store — CloudGate isn't listed in any app store yet. Once accepted, an app-store install publishes only the admin port and leaves updates to the platform (`CLOUDGATE_DISABLE_UPDATES=true`); see [`docs/STORE_PUBLISHING.md`](docs/STORE_PUBLISHING.md) for details.
+Install CloudGate from the [TrueNAS Community catalog](https://apps.truenas.com/catalog/cloudgate_community/). For other platforms, use one of the Docker options above or see [Store Publishing](docs/STORE_PUBLISHING.md) for packaging details.
+
+App-store installs leave updates to the platform (`CLOUDGATE_DISABLE_UPDATES=true`).
 
 ---
 
@@ -93,7 +95,7 @@ Packages for **Unraid, TrueNAS, Umbrel and ZimaOS** are prepared in [`packaging/
 
 | Category | Capability |
 |---|---|
-| **Install** | One-liner installer for Ubuntu/LXC · Plain `docker run` · Multi-arch GHCR images · app-store packages pending review |
+| **Install** | One-liner installer for Ubuntu/LXC · Plain `docker run` · Multi-arch GHCR images · [TrueNAS Community app](https://apps.truenas.com/catalog/cloudgate_community/) |
 | **AI agents** | Built-in [MCP server](docs/MCP.md) for monitoring and management (Hermes Agent and other clients) · read/admin API keys |
 | **Bootstrap** | Auto-generated encryption key, JWT secret, admin password — zero env vars required |
 | **Cloudflare** | API-token auth · multi-account · automatic zone sync · token revocation cleanup |
