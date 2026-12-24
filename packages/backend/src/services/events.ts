@@ -47,6 +47,8 @@ export function publish<T>(topic: EventTopic, payload: T): void {
 
 interface SubscribeOptions {
 	topics?: EventTopic[]; // empty / undefined = all
+	/** Asked with every heartbeat; the stream ends once the credential behind it is revoked. */
+	stillValid?: () => Promise<boolean>;
 }
 
 export function subscribe(res: Response, opts: SubscribeOptions = {}): () => void {
@@ -78,7 +80,15 @@ export function subscribe(res: Response, opts: SubscribeOptions = {}): () => voi
 			res.write(': ping\n\n');
 		} catch {
 			cleanup();
+			return;
 		}
+		// A failed lookup (database busy) is not a revocation.
+		opts.stillValid?.().then(
+			(ok) => {
+				if (!ok) cleanup();
+			},
+			() => undefined
+		);
 	}, 25_000);
 	ping.unref?.();
 

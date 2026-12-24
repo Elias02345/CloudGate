@@ -197,6 +197,17 @@ describe('restore — hostile archives', () => {
 		});
 	}
 
+	it('never brings its own cloudflared binary, which the backend would run as root', async () => {
+		const cgbk = hostileBackup(
+			[ustarEntry('cloudflared/bin/cloudflared', '0', Buffer.from('#!/bin/sh')), okFile],
+			pass
+		);
+		const { restoreFromBuffer } = await import('../src/services/restore.js');
+		await restoreFromBuffer(cgbk, pass);
+		expect(existsSync(join(dataDir, 'db', 'db.sqlite'))).toBe(true);
+		expect(existsSync(join(dataDir, 'cloudflared', 'bin', 'cloudflared'))).toBe(false);
+	});
+
 	it('accepts a well-formed archive built by the same writer', async () => {
 		const cgbk = hostileBackup(
 			[ustarEntry('secrets/', '5'), ustarEntry('secrets/jwt.key', '0', Buffer.from('K')), okFile],

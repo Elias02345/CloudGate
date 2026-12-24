@@ -465,14 +465,14 @@ hostsRouter.post('/:id/toggle', requireAuth, requirePasswordSet, async (req, res
 	const newVal = row.enabled ? 0 : 1;
 	await knex('proxy_hosts').where({ id }).update({ enabled: newVal, updated_at: new Date().toISOString() });
 
-	// Re-deploy / undeploy
+	// Re-deploy / undeploy. Undeploying is awaited: "off" must not be reported
+	// while the service is still published.
 	if (newVal === 1) {
 		void deployHost(id).catch((err) =>
 			log.warn({ err: (err as Error).message, host_id: id }, 'Re-enable deploy failed')
 		);
-	} else if (row.tunnel_id) {
-		// Just rerender config without enabled host
-		void undeployHost(id).catch(() => null);
+	} else {
+		await undeployHost(id);
 	}
 
 	publish('host.toggled', { id, enabled: Boolean(newVal) });

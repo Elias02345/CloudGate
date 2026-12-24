@@ -47,7 +47,9 @@ log() {
 
 write_marker() {
   local outcome="$1"; shift
-  local reason="${*:-}"
+  local reason
+  # Command output ends up in here: keep it from breaking the JSON.
+  reason="$(printf '%s' "${*:-}" | tr '\\"' "/'" | tr '[:cntrl:]' ' ')"
   cat >"/data/updates/.last-update-${TS}.json" <<JSON
 {
   "from": "${OLD_VERSION}",
@@ -61,6 +63,12 @@ write_marker() {
 JSON
 }
 
+# Returns once the backend process is really gone. The database must not be
+# replaced, and /app not swapped, under a process that still has it open.
+stop_backend() {
+  s6-svc -wD -T 20000 -d /run/service/backend 2>/dev/null
+}
+
 cleanup_lock() {
   rm -f "${LOCK}" 2>/dev/null || true
 }
@@ -68,7 +76,7 @@ cleanup_lock() {
 rollback() {
   local reason="${1:-rollback triggered}"
   log "ROLLBACK starting: ${reason}"
-  s6-svc -d /run/service/backend 2>/dev/null || true
+  stop_backend || log "WARN: backend did not stop within 20s (continuing)"
 
   # Restore code from .old aside-moves first, snapshot dir as second resort
   local sub
@@ -175,16 +183,18 @@ else
 fi
 [[ -d "${EXTRACTED_ROOT}/backend" ]] || bail "extracted bundle has no backend/ — corrupt artifact"
 
+# The signature covers the content, not the file name: an older signed release
+# must not pass as a newer one. services/updater.ts checks the same thing.
+PACKED_VERSION="$(tr -d '[:space:]' <"${EXTRACTED_ROOT}/.version" 2>/dev/null)"
+[[ "${PACKED_VERSION}" == "${TARGET_VERSION#v}" ]] \
+  || bail "archive contains version ${PACKED_VERSION:-none}, expected ${TARGET_VERSION}"
+
 # -----------------------------------------------------------------------------
 # Stop backend
 # -----------------------------------------------------------------------------
 
 log "Stopping backend service"
-s6-svc -d /run/service/backend 2>/dev/null || log "WARN: s6-svc -d failed (continuing)"
-for _ in $(seq 1 20); do
-  ss -tln 2>/dev/null | grep -q ':3000 ' || break
-  sleep 0.5
-done
+stop_backend || log "WARN: backend did not stop within 20s (continuing)"
 
 # -----------------------------------------------------------------------------
 # Swap (move-aside pattern for safe rollback)
@@ -194,6 +204,9 @@ log "Swapping /app contents"
 swap_failed=no
 for sub in backend frontend recovery-ui; do
   if [[ -d "/app/${sub}" ]]; then
+    # A leftover .old from an interrupted update: mv would move INTO it, and a
+    # rollback would then restore that older copy.
+    rm -rf "/app/${sub}.old"
     mv "/app/${sub}" "/app/${sub}.old" || { swap_failed=yes; break; }
   fi
 done
@@ -359,5 +372,8 @@ rm -rf "${STAGE_DIR}" 2>/dev/null || true
 
 write_marker "succeeded"
 cleanup_lock
+# Still running the old code from memory; without this its fixes would only
+# take effect at the next container restart.
+s6-svc -r /run/service/recovery-ui 2>/dev/null || log "WARN: recovery-ui restart failed"
 log "=== Update complete: now running ${TARGET_VERSION}"
 exit 0

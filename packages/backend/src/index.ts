@@ -52,9 +52,10 @@ import { updatesRouter } from './routes/updates.js';
 import { initRenewalCron } from './services/acme.js';
 import { initAuditRetention } from './services/audit.js';
 import { verifyKeyOrSeed } from './services/crypto.js';
+import { repairLocalNginxHosts } from './services/host-deploy.js';
 import { startHostGateway } from './services/host-gateway.js';
 import { checkImageDrift } from './services/image-drift.js';
-import { redactQuerySecrets } from './services/log-hygiene.js';
+import { serialiseRequest } from './services/log-hygiene.js';
 import { init as initTunnelManager } from './services/tunnel-manager.js';
 import { init as initUpdater } from './services/updater.js';
 
@@ -164,10 +165,7 @@ async function main(): Promise<void> {
 				// It is a 60-second, audience-bound credential by design, but there
 				// is no reason to keep even that in an append-only log — nor any
 				// other credential a client puts in a query string.
-				req: (req: { url?: string }) => {
-					if (typeof req.url === 'string') req.url = redactQuerySecrets(req.url);
-					return req;
-				},
+				req: serialiseRequest,
 			},
 		})
 	);
@@ -221,6 +219,9 @@ async function main(): Promise<void> {
 	);
 	void initUpdater().catch((err) => log.warn({ err: (err as Error).message }, 'Updater init failed'));
 	initRenewalCron();
+	void repairLocalNginxHosts().catch((err) =>
+		log.warn({ err: (err as Error).message }, 'Repairing host configs failed')
+	);
 	initAuditRetention();
 
 	app.get('/api', (_req, res) => {

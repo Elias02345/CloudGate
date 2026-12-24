@@ -25,6 +25,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { list as tarList } from 'tar';
 import { dataPath, getConfig, VERSION } from '../config.js';
 import { getDb } from '../db/db.js';
 import { childLogger } from '../logger.js';
@@ -253,8 +254,15 @@ function compareVersions(a: string, b: string): number {
 	return score(aPat) - score(bPat);
 }
 
+/** True from the first download byte until the backend is replaced or the install failed. */
+function installInFlight(): boolean {
+	return state.state === 'downloading' || state.state === 'verifying' || state.state === 'installing';
+}
+
 export async function triggerCheck(): Promise<void> {
 	const cfg = getConfig();
+	// A check rewrites `state`, which is what the UI follows an install by.
+	if (installInFlight()) return;
 	if (cfg.CLOUDGATE_DISABLE_UPDATES) {
 		log.debug('Updates disabled via ENV — skipping check');
 		return;
@@ -449,11 +457,34 @@ async function verifyGpgSignature(
 	}
 }
 
+/**
+ * The version a release archive says it is. The signature covers the archive's
+ * content but not its file name, so without this check a genuine older release
+ * could be served under a newer version number — a downgrade to known holes.
+ */
+export async function archiveVersion(archivePath: string): Promise<string | null> {
+	let version: string | null = null;
+	await tarList({
+		file: archivePath,
+		strict: true,
+		onEntry: async (entry) => {
+			if (entry.path !== 'cloudgate/.version') return;
+			if (version !== null) throw new Error('archive contains more than one version file');
+			version = (await entry.text()).trim();
+		},
+	});
+	return version;
+}
+
 export async function triggerInstall(targetVersion: string): Promise<void> {
 	// A service must not trust its caller — validate before targetVersion
 	// touches any path or URL, even though the route already checked it.
 	if (!VERSION_RE.test(targetVersion)) {
 		throw new Error(`Invalid target version: ${targetVersion}`);
+	}
+
+	if (compareVersions(targetVersion, VERSION) < 0) {
+		throw new Error(`Refusing to downgrade from ${VERSION} to ${targetVersion}`);
 	}
 
 	const cfg = getConfig();
@@ -467,6 +498,9 @@ export async function triggerInstall(targetVersion: string): Promise<void> {
 		);
 	}
 
+	// Before touching `state`: it belongs to the install that holds the lock.
+	if (!(await acquireLock())) throw new Error('Another update is already in progress');
+
 	// Reset + announce we're starting
 	setStateField('started_at', new Date().toISOString());
 	setStateField('target_version', targetVersion);
@@ -474,14 +508,7 @@ export async function triggerInstall(targetVersion: string): Promise<void> {
 	setStateField('state', 'downloading');
 	setStep('acquire_lock', 1);
 
-	if (!(await acquireLock())) {
-		setStateField('state', 'failed');
-		setStep('failed', 0);
-		throw new Error('Another update is already in progress');
-	}
-
 	const stagingDir = dataPath(STAGING_DIR_NAME);
-	await mkdir(stagingDir, { recursive: true });
 
 	const baseUrl = `https://github.com/${cfg.CLOUDGATE_UPDATE_REPO}/releases/download/${targetVersion}`;
 	const archive = `${stagingDir}/cloudgate-${targetVersion}.tar.gz`;
@@ -489,6 +516,8 @@ export async function triggerInstall(targetVersion: string): Promise<void> {
 	const sig = `${archive}.asc`;
 
 	try {
+		await mkdir(stagingDir, { recursive: true });
+
 		// ---- Download (heavy step) ----
 		setStateField('state', 'downloading');
 		setStateField('download_bytes', 0);
@@ -581,6 +610,12 @@ export async function triggerInstall(targetVersion: string): Promise<void> {
 			}
 			log.info('GPG signature verified');
 		}
+		const packed = await archiveVersion(archive);
+		if (packed !== targetVersion.replace(/^v/, '')) {
+			throw new Error(
+				`Archive contains version ${packed ?? '(none)'}, expected ${targetVersion} — aborting install`
+			);
+		}
 		setStep('verify_gpg', 1);
 
 		// ---- Hand off ----
@@ -597,6 +632,16 @@ export async function triggerInstall(targetVersion: string): Promise<void> {
 			detached: true,
 		});
 		child.unref();
+		// Once the script stops this backend, nobody is left to listen. Still
+		// being here when it exits with an error means it gave up before that
+		// (disk full, bad archive) — without this the UI waits forever.
+		child.on('error', (err) => void failInstall(targetVersion, err.message));
+		child.on('exit', (code) => {
+			if (code === 0) return;
+			void readLastUpdateMarker().then((marker) =>
+				failInstall(targetVersion, marker?.reason || `apply-update.sh exited with code ${code}`)
+			);
+		});
 		setStep('spawn_apply', 1);
 		setStep('apply_running', 0);
 
@@ -604,15 +649,19 @@ export async function triggerInstall(targetVersion: string): Promise<void> {
 		// We don't await — the apply script restarts the backend mid-stream.
 		// Frontend will detect disconnect and switch to /api/health polling.
 	} catch (err) {
-		setStateField('state', 'failed');
-		setStateField('last_error', (err as Error).message);
-		setStep('failed', 0);
-		publish('update.failed', { version: targetVersion, error: (err as Error).message });
-		log.error({ err: (err as Error).message }, 'Update install failed');
-		await releaseLock();
-		resetProgress();
+		await failInstall(targetVersion, (err as Error).message);
 		throw err;
 	}
+}
+
+async function failInstall(version: string, message: string): Promise<void> {
+	setStateField('state', 'failed');
+	setStateField('last_error', message);
+	setStep('failed', 0);
+	publish('update.failed', { version, error: message });
+	log.error({ err: message }, 'Update install failed');
+	await releaseLock();
+	resetProgress();
 }
 
 // ---------------------------------------------------------------------------
@@ -656,11 +705,33 @@ export async function readUpdateLog(maxLines = 200): Promise<{ lines: string[]; 
 	}
 }
 
+export interface UpdateMarker {
+	from: string;
+	to: string;
+	outcome: 'succeeded' | 'failed' | 'rolled_back';
+	reason: string;
+	started_at: string;
+}
+
+/**
+ * apply-update.sh up to 0.10.2 put raw command output into the JSON, so a
+ * reason with a backslash or tab made the whole marker unreadable. Those
+ * scripts live in the image and outlast self-updates, hence the second try.
+ */
+export function parseUpdateMarker(raw: string): UpdateMarker {
+	try {
+		return JSON.parse(raw);
+	} catch {
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what breaks the JSON
+		return JSON.parse(raw.replace(/\\/g, '\\\\').replace(/[\u0000-\u001f]+/g, ' '));
+	}
+}
+
 /**
  * Read the newest .last-update-*.json marker so the SPA can determine
  * whether the most recent install succeeded / rolled back.
  */
-export async function readLastUpdateMarker(): Promise<unknown | null> {
+export async function readLastUpdateMarker(): Promise<UpdateMarker | null> {
 	const updatesDir = dataPath('updates');
 	if (!existsSync(updatesDir)) return null;
 	try {
@@ -674,7 +745,7 @@ export async function readLastUpdateMarker(): Promise<unknown | null> {
 		const first = markers[0];
 		if (!first) return null;
 		const raw = await readFile(`${updatesDir}/${first}`, 'utf8');
-		return JSON.parse(raw);
+		return parseUpdateMarker(raw);
 	} catch (err) {
 		log.warn({ err: (err as Error).message }, 'readLastUpdateMarker failed');
 		return null;

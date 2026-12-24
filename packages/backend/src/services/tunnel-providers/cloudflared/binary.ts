@@ -18,10 +18,10 @@ const log = childLogger('cloudflared-binary');
 
 /** Must be bumped together with ARG CLOUDFLARED_VERSION in docker/Dockerfile. */
 export const CLOUDFLARED_PINNED = {
-	version: '2026.11.2',
+	version: '2026.12.2',
 	sha256: {
-		amd64: '56f13335143ec0e22772963290683a84a04114a35ec64cbc794a4d39ff9bb8cf',
-		arm64: '04a7b7f08bce85d56b26ffe1fdbfbb21a074495a363d16f0783c40e25b5c5281',
+		amd64: '758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2',
+		arm64: '4dcab96c353485a9b7f3919c2762f2875560553469460c821a696b6f16e2d947',
 	},
 };
 

@@ -27,6 +27,7 @@ import { getDb } from '../db/db.js';
 import { childLogger } from '../logger.js';
 import { decryptCredentials } from './cf-account.js';
 import { clientFor } from './cloudflare-client.js';
+import { nginxReload } from './nginx-config.js';
 
 const log = childLogger('acme');
 
@@ -289,6 +290,8 @@ async function checkAllCerts(): Promise<void> {
 					meta: JSON.stringify(meta),
 					updated_at: new Date().toISOString(),
 				});
+			// nginx keeps serving the old certificate until it is told.
+			await nginxReload();
 		} catch (err) {
 			log.warn({ hostname: host.hostname, err: (err as Error).message }, 'Renewal failed');
 		}

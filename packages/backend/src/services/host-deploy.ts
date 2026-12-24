@@ -7,6 +7,8 @@
  * the user's Cloudflare zone accordingly.
  */
 
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import {
 	type HostAdvancedOptions,
 	HostAdvancedOptionsSchema,
@@ -14,6 +16,7 @@ import {
 	type ProviderEdgeEndpoint,
 	type TunnelProviderName,
 } from '@cloudgate/shared';
+import { dataPath } from '../config.js';
 import { getDb } from '../db/db.js';
 import { childLogger } from '../logger.js';
 import { decryptCredentials } from './cf-account.js';
@@ -26,7 +29,13 @@ import {
 } from './cloudflare-client.js';
 import { verifyDns, type ZoneRecord } from './dns-verify.js';
 import { publish } from './events.js';
-import { removeHostConfig, writeHostConfig } from './nginx-config.js';
+import {
+	isLoopbackHost,
+	pointsAtCloudGate,
+	type RenderHost,
+	removeHostConfig,
+	writeHostConfig,
+} from './nginx-config.js';
 import { getProvider } from './tunnel-providers/index.js';
 import type { HostBinding } from './tunnel-providers/types.js';
 import { probeUpstream } from './upstream-probe.js';
@@ -37,6 +46,7 @@ interface HostRow {
 	id: number;
 	tunnel_id: number | null;
 	cf_zone_id: number | null;
+	enabled: number;
 	mode: string;
 	protocol: string;
 	hostname: string;
@@ -73,14 +83,6 @@ function parseHostType(meta: string | null | undefined): string | undefined {
 	}
 }
 
-function isLoopbackHost(value: string): boolean {
-	const h = value
-		.trim()
-		.toLowerCase()
-		.replace(/^\[|\]$/g, '');
-	return h === 'localhost' || h === '::1' || h === '0.0.0.0' || /^127(\.\d{1,3}){3}$/.test(h);
-}
-
 export async function deployHost(hostId: number): Promise<void> {
 	const knex = getDb();
 	const host = await knex<HostRow>('proxy_hosts').where({ id: hostId }).first();
@@ -94,6 +96,13 @@ export async function deployHost(hostId: number): Promise<void> {
 		const msg = 'Port 8001 on this machine is the CloudGate Recovery UI and cannot be published as a host.';
 		await knex('proxy_hosts').where({ id: hostId }).update({ last_error: msg });
 		throw new Error(msg);
+	}
+
+	// Edit, redeploy, tunnel re-sync and bulk actions all end up here, and none
+	// of them may bring a host back that its owner switched off.
+	if (!host.enabled) {
+		await undeployHost(hostId);
+		return;
 	}
 
 	if (host.mode === 'local_nginx') {
@@ -286,22 +295,78 @@ function parseAdvanced(raw: string | null | undefined): HostAdvancedOptions {
 // ---------------------------------------------------------------------------
 // local_nginx (unchanged)
 // ---------------------------------------------------------------------------
+/** Certificate files stored for a host, if they are really there. */
+function storedCert(meta: string | null | undefined): Pick<RenderHost, 'cert_path' | 'cert_key_path'> {
+	try {
+		const m = JSON.parse(meta || '{}') as { cert_path?: unknown; cert_key_path?: unknown };
+		if (typeof m.cert_path !== 'string' || typeof m.cert_key_path !== 'string') return {};
+		// These end up in the nginx config: only our own certificate directory,
+		// and nothing that could end the directive.
+		const root = `${dataPath('nginx', 'certs')}/`;
+		for (const p of [m.cert_path, m.cert_key_path]) {
+			if (!p.startsWith(root) || p.includes('..') || /[\s;{}"'\\]/.test(p) || !existsSync(p)) return {};
+		}
+		return { cert_path: m.cert_path, cert_key_path: m.cert_key_path };
+	} catch {
+		return {};
+	}
+}
+
+/** The one place that turns a host row into its nginx config input. */
+function toRenderHost(host: HostRow): RenderHost {
+	const adv = parseAdvanced(host.advanced_options);
+	return {
+		id: host.id,
+		hostname: host.hostname,
+		forward_scheme: host.forward_scheme,
+		forward_host: host.forward_host,
+		forward_port: host.forward_port,
+		path_prefix: host.path_prefix,
+		no_tls_verify: Boolean(parseTls(host.tls_options).no_tls_verify),
+		forwarded_headers: adv.forwarded_headers,
+		http_host_header: adv.http_host_header,
+		...storedCert(host.meta),
+	};
+}
+
+/**
+ * Corrects config files written by older versions, once at startup:
+ *  - a host that is switched off but was never taken out of nginx,
+ *  - a host that publishes CloudGate itself without the client-address fix.
+ * Everything else is left exactly as it is.
+ */
+export async function repairLocalNginxHosts(): Promise<void> {
+	const hosts = await getDb()<HostRow>('proxy_hosts').where({ mode: 'local_nginx' });
+	for (const host of hosts) {
+		const file = dataPath('nginx', 'hosts', `${host.id}.conf`);
+		if (!existsSync(file)) continue;
+		try {
+			if (!host.enabled) {
+				await removeHostConfig(host.id);
+				log.info({ id: host.id, hostname: host.hostname }, 'Removed the config of a disabled host');
+				continue;
+			}
+			if (!pointsAtCloudGate(host)) continue;
+			const current = await readFile(file, 'utf8');
+			if (current.includes('CF-Connecting-IP $remote_addr')) continue;
+			const next = toRenderHost(host);
+			// Whether the host has HTTPS is not this function's business.
+			if (!current.includes('ssl_certificate ')) {
+				next.cert_path = undefined;
+				next.cert_key_path = undefined;
+			}
+			await writeHostConfig(next);
+		} catch (err) {
+			// nginx may not be up yet; it reads the file when it starts.
+			log.warn({ err: (err as Error).message, id: host.id }, 'Repairing a host config failed');
+		}
+	}
+}
+
 async function deployLocalNginx(hostId: number, host: HostRow): Promise<void> {
 	const knex = getDb();
-	const tls = parseTls(host.tls_options);
-	const adv = parseAdvanced(host.advanced_options);
 	try {
-		await writeHostConfig({
-			id: host.id,
-			hostname: host.hostname,
-			forward_scheme: host.forward_scheme,
-			forward_host: host.forward_host,
-			forward_port: host.forward_port,
-			path_prefix: host.path_prefix,
-			no_tls_verify: Boolean(tls.no_tls_verify),
-			forwarded_headers: adv.forwarded_headers,
-			http_host_header: adv.http_host_header,
-		});
+		await writeHostConfig(toRenderHost(host));
 		await knex('proxy_hosts')
 			.where({ id: hostId })
 			.update({ last_deployed_at: new Date().toISOString(), last_error: null });
