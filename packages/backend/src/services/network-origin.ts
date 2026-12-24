@@ -78,3 +78,22 @@ export function isPrivateNetworkRequest(input: OriginCheckInput): boolean {
 	// through a local proxy on its way here.
 	return headerValues(input.xForwardedFor).every((entry) => isPrivateIp(entry));
 }
+
+/**
+ * Does the Host header name something only the local network resolves? An IP
+ * address, `localhost`, a single-label name, or a private-use suffix.
+ *
+ * Guards against DNS rebinding: a web page can point its own public name at a
+ * LAN address and then talk to CloudGate from the visitor's browser, which
+ * makes the request perfectly local — except that the browser still sends the
+ * page's name as Host.
+ */
+export function isLocalHostName(hostHeader: string | undefined): boolean {
+	const raw = (hostHeader ?? '').trim().toLowerCase();
+	const name = raw.startsWith('[') ? raw.slice(1, raw.indexOf(']')) : raw.replace(/:\d+$/, '');
+	if (!name) return false;
+	if (isIP(name) !== 0) return true;
+	const host = name.replace(/\.$/, '');
+	if (!host.includes('.')) return true;
+	return /\.(?:local|lan|home|internal|localdomain|localhost|home\.arpa|ts\.net)$/.test(host);
+}

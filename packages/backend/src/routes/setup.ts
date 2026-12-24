@@ -20,7 +20,7 @@ import { childLogger } from '../logger.js';
 import { authLimiter } from '../middleware/rate-limit.js';
 import { record } from '../services/audit.js';
 import { issueAccessToken, publicUser } from '../services/auth.js';
-import { isPrivateNetworkRequest } from '../services/network-origin.js';
+import { isLocalHostName, isPrivateNetworkRequest } from '../services/network-origin.js';
 import { createInitialAdmin, SetupError } from '../services/setup.js';
 import { computeSetupWindow, PROCESS_STARTED_AT } from '../services/setup-window.js';
 
@@ -74,6 +74,15 @@ setupRouter.post('/', authLimiter, async (req, res) => {
 		res.status(403).json({
 			error: 'Setup is only allowed from the local network.',
 			code: 'SETUP_NOT_LOCAL',
+		});
+		return;
+	}
+
+	if (!isLocalHostName(req.headers.host)) {
+		res.status(403).json({
+			error:
+				'Setup is only allowed through a local address. Open CloudGate by its IP address, e.g. http://192.168.1.10:8080.',
+			code: 'SETUP_NOT_LOCAL_NAME',
 		});
 		return;
 	}

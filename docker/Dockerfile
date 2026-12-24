@@ -54,7 +54,7 @@ FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af6
 
 
 ARG S6_OVERLAY_VERSION=3.2.3.2
-ARG CLOUDFLARED_VERSION=2026.11.2
+ARG CLOUDFLARED_VERSION=2026.12.2
 ARG TARGETARCH
 
 # Install runtime deps
@@ -78,19 +78,17 @@ RUN node --version
 
 # Install cloudflared (official .deb), pinned to an exact release tag (not
 # "latest", which is a moving target that makes the image unreproducible) and
-# verified against a SHA256 computed ourselves — Cloudflare does not publish a
-# checksum file alongside these .deb release assets, so there is nothing to
-# fetch-and-compare here; the hash was obtained by downloading each arch's .deb
-# and hashing it directly:
-#   curl -fsSL -o cloudflared-linux-amd64.deb \
-#     https://github.com/cloudflare/cloudflared/releases/download/2026.11.2/cloudflared-linux-amd64.deb
-#   sha256sum cloudflared-linux-amd64.deb
-# (repeated for cloudflared-linux-arm64.deb). Re-derive and update both hashes
-# whenever CLOUDFLARED_VERSION is bumped.
+# verified against a hard-coded SHA256. Cloudflare lists the checksums in the
+# release notes, and the GitHub API reports the digest of each asset; both have
+# to agree before a hash goes in here:
+#   gh api repos/cloudflare/cloudflared/releases/tags/<version> \
+#     --jq '.assets[] | [.name, .digest] | @tsv'
+# Update both hashes whenever CLOUDFLARED_VERSION is bumped (and the ones in
+# packages/backend/src/services/tunnel-providers/cloudflared/binary.ts).
 RUN set -eux; \
     case "$TARGETARCH" in \
-      amd64) cf_arch="amd64"; cf_sha256="420c785222100e1e6bf9f692aca24ce0971d7918f642c52cf8ad8b6af5b41d2d" ;; \
-      arm64) cf_arch="arm64"; cf_sha256="85bb532501cadec4bcbca2468004afbd0428f7c40d91b6065ad293ab73db6f91" ;; \
+      amd64) cf_arch="amd64"; cf_sha256="a260a36f2ca67f64f71c8cdfda0e1c7a5c8bc32c6da0bb186f4a3e4481a11ac9" ;; \
+      arm64) cf_arch="arm64"; cf_sha256="4965447dd47f3a30d3a98cc6b2f17e3bdacf2576d7a987a934b38986397caa33" ;; \
       *) echo "Unsupported arch $TARGETARCH"; exit 1 ;; \
     esac; \
     curl -fsSL -o /tmp/cloudflared.deb \

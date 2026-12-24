@@ -6,8 +6,8 @@
  */
 
 import { mkdtempSync, rmSync } from 'node:fs';
-import { type Server, createServer, request } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { createServer, request, type Server } from 'node:http';
+import { type AddressInfo, connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -18,6 +18,8 @@ let origin: Server;
 let gateway: Server;
 let gatewayPort: number;
 let lastOriginCookie: string | undefined;
+/** Every request the origin saw, as "METHOD url body". */
+const originLog: string[] = [];
 
 function call(
 	method: string,
@@ -68,6 +70,13 @@ beforeAll(async () => {
 
 	origin = createServer((req, res) => {
 		lastOriginCookie = req.headers.cookie;
+		let body = '';
+		req.on('data', (c) => {
+			body += c;
+		});
+		req.on('end', () => originLog.push(`${req.method} ${req.url} ${body}`));
+		res.setHeader('Access-Control-Allow-Origin', 'https://other.test');
+		res.setHeader('Set-Cookie', 'origin=1');
 		res.end(`origin says hi: ${req.url}`);
 	});
 	// Minimal echo "WebSocket": enough to prove the gateway tunnels an upgraded socket.
@@ -213,6 +222,54 @@ describe('host auth gateway', () => {
 		expect((await call('POST', '/api', { body: 'x=1' })).status).toBe(401);
 	});
 
+	/** Sends raw bytes to the gateway and returns everything it answers. */
+	function raw(payload: string): Promise<string> {
+		return new Promise((resolve, reject) => {
+			let out = '';
+			const s = connect(gatewayPort, '127.0.0.1', () => s.write(payload));
+			s.on('data', (d) => {
+				out += d;
+			});
+			s.on('error', reject);
+			s.on('close', () => resolve(out));
+			setTimeout(() => s.destroy(), 400);
+		});
+	}
+	const preflightHead = (path: string) =>
+		`OPTIONS ${path} HTTP/1.1\r\nHost: ${HOSTNAME}\r\nOrigin: https://other.test\r\nAccess-Control-Request-Method: GET\r\n`;
+
+	it('answers a preflight with the CORS headers only, never with origin content', async () => {
+		originLog.length = 0;
+		const res = await raw(`${preflightHead('/admin?do=x')}Content-Length: 7\r\n\r\npayload`);
+		expect(res).toMatch(/^HTTP\/1\.1 200/);
+		expect(res.toLowerCase()).toContain('access-control-allow-origin: https://other.test');
+		expect(res).not.toContain('origin says hi');
+		expect(res.toLowerCase()).not.toContain('set-cookie');
+		// Neither the query string nor the body reach the origin.
+		expect(originLog).toEqual(['OPTIONS /admin ']);
+	});
+
+	it('does not let a preflight smuggle a second request to the origin', async () => {
+		originLog.length = 0;
+		const smuggled = `POST /delete-everything HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\npwnd`;
+		await raw(
+			`${preflightHead('/')}Transfer-Encoding: chunked\r\n\r\n${smuggled.length.toString(16)}\r\n${smuggled}\r\n0\r\n\r\n`
+		);
+		expect(originLog).toEqual(['OPTIONS / ']);
+	});
+
+	it('keeps the framing of a chunked GET from a signed-in visitor', async () => {
+		const login = await call('POST', '/__cg_auth/login', {
+			body: 'username=alice&password=a%20brand%20new%20long%20password&next=%2F',
+		});
+		originLog.length = 0;
+		const smuggled = `GET /second HTTP/1.1\r\nHost: x\r\n\r\n`;
+		await raw(
+			`GET /first HTTP/1.1\r\nHost: ${HOSTNAME}\r\nCookie: ${sessionFrom(login.headers)}\r\nTransfer-Encoding: chunked\r\n\r\n${smuggled.length.toString(16)}\r\n${smuggled}\r\n0\r\n\r\n`
+		);
+		expect(originLog).toEqual([`GET /first ${smuggled}`]);
+	});
+
 	it('answers 404 for a host that has no credentials', async () => {
 		const res = await new Promise<number>((resolve, reject) => {
 			const req = request(
@@ -329,5 +386,18 @@ describe('cloudflared routing for protected hosts', () => {
 		expect(yaml).toMatch(/service: http:\/\/127\.0\.0\.1:8090/);
 		expect(yaml).toContain(`httpHostHeader: "${HOSTNAME}"`);
 		expect(yaml).not.toContain(`:${(origin.address() as AddressInfo).port}`);
+	});
+});
+
+// Last: this uses up the login attempts of the shared test address.
+describe('host auth throttling', () => {
+	it('limits a parallel burst, not just attempts one after another', async () => {
+		const attempts = await Promise.all(
+			Array.from({ length: 40 }, () =>
+				call('POST', '/__cg_auth/login', { body: 'username=alice&password=wrong-wrong-wrong&next=%2F' })
+			)
+		);
+		expect(attempts.filter((r) => r.status === 401).length).toBeLessThanOrEqual(10);
+		expect(attempts.filter((r) => r.status === 429).length).toBeGreaterThanOrEqual(30);
 	});
 });

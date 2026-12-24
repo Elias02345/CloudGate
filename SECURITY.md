@@ -4,7 +4,7 @@
 
 | Version | Supported |
 | ------- | --------- |
-| Latest release (currently `v0.10.2`) on `main` | ✅ |
+| Latest release (currently `v0.11.0`) on `main` | ✅ |
 | `dev` / nightly builds (`:nightly`) | ⚠️ best-effort |
 | anything older | ❌ |
 

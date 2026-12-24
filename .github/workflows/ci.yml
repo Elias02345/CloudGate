@@ -182,6 +182,42 @@ jobs:
           [[ "${firstrun_code}" == "404" ]] || fail "POST /api/restore/first-run expected 404, got ${firstrun_code}"
           echo "POST /api/restore/first-run returns 404"
 
+          echo "=== Self-update: a good release is applied, a broken one is rolled back ==="
+          # Repacks the running /app as a release. $1=version $2=extra command
+          make_release() {
+            docker exec cg-test bash -c "
+              set -e; rm -rf /tmp/rel; mkdir -p /tmp/rel/cloudgate
+              cp -a /app/backend /app/frontend /app/recovery-ui /tmp/rel/cloudgate/
+              echo '$1' | tee /tmp/rel/cloudgate/.version > /tmp/rel/cloudgate/backend/.version
+              cd /tmp/rel/cloudgate; $2
+              tar -czf /tmp/cloudgate-v$1.tar.gz -C /tmp/rel cloudgate" || fail "could not build test release $1"
+          }
+          last_marker() { docker exec cg-test bash -c 'cat "$(ls -1 /data/updates/.last-update-*.json | tail -1)"'; }
+          running() { curl -fsS "http://localhost:18080/api/health" | jq -r .version; }
+          original="$(running)"
+
+          make_release 99.0.0 true
+          docker exec cg-test cp /tmp/cloudgate-v99.0.0.tar.gz /tmp/cloudgate-v99.5.0.tar.gz
+          docker exec cg-test /app/bin/apply-update.sh /tmp/cloudgate-v99.5.0.tar.gz v99.5.0 \
+            && fail "an archive with another version inside was installed"
+          [[ "$(running)" == "$original" ]] || fail "refused update still changed the running version"
+
+          sleep 1 # markers are named by the second
+          docker exec cg-test /app/bin/apply-update.sh /tmp/cloudgate-v99.0.0.tar.gz v99.0.0 \
+            || fail "self-update of a good release failed"
+          [[ "$(last_marker | jq -r .outcome)" == "succeeded" ]] || fail "marker after a good update: $(last_marker)"
+          [[ "$(running)" == "99.0.0" ]] || fail "backend reports $(running) after the update to 99.0.0"
+          docker logs cg-test 2>&1 | grep -q "did not stop within" && fail "backend did not stop for the swap"
+          echo "Update applied: $original -> 99.0.0"
+
+          make_release 99.1.0 "echo 'process.exit(1)' > backend/dist/index.js"
+          docker exec cg-test /app/bin/apply-update.sh /tmp/cloudgate-v99.1.0.tar.gz v99.1.0 \
+            && fail "a broken release was reported as installed"
+          [[ "$(last_marker | jq -r .outcome)" == "rolled_back" ]] || fail "marker after a broken update: $(last_marker)"
+          wait_for_status "http://localhost:18080/api/health" 200 "health after rollback"
+          [[ "$(running)" == "99.0.0" ]] || fail "rollback left version $(running)"
+          echo "Broken release rolled back"
+
           echo "=== Replacement persistence: sacred /data secrets survive a container swap ==="
           jwt_before="$(docker exec cg-test sha256sum /data/secrets/jwt.key 2>/dev/null | awk '{print $1}')"
           enc_before="$(docker exec cg-test sha256sum /data/secrets/encryption.key 2>/dev/null | awk '{print $1}')"

@@ -13,13 +13,15 @@ import { Router, type Router as RouterType } from 'express';
 import * as qrcode from 'qrcode';
 import { z } from 'zod';
 import { getDb } from '../db/db.js';
-import { requireAuth, requirePasswordSet } from '../middleware/auth.js';
+import { requireAuth, requireBrowserSession, requirePasswordSet } from '../middleware/auth.js';
 import { record } from '../services/audit.js';
 import { claimTotpStep, totpStepFor, verifyPassword } from '../services/auth.js';
 import { decryptJson, encryptJson } from '../services/crypto.js';
 import { newTotpSecret, totpUri, verifyTotp } from '../services/totp.js';
 
 export const totpRouter: RouterType = Router();
+
+totpRouter.use(requireAuth, requirePasswordSet, requireBrowserSession);
 
 const ISSUER = 'CloudGate';
 
@@ -42,7 +44,7 @@ function getStoredSecret(encrypted: Buffer | string | null): string | null {
 // ---------------------------------------------------------------------------
 // POST /totp/setup
 // ---------------------------------------------------------------------------
-totpRouter.post('/setup', requireAuth, requirePasswordSet, async (req, res) => {
+totpRouter.post('/setup', async (req, res) => {
 	if (!req.user) {
 		res.status(500).json({ error: 'User missing', code: 'INTERNAL' });
 		return;
@@ -75,7 +77,7 @@ const EnableSchema = z.object({
 	code: z.string().regex(/^\d{6}$/),
 });
 
-totpRouter.post('/enable', requireAuth, requirePasswordSet, async (req, res) => {
+totpRouter.post('/enable', async (req, res) => {
 	if (!req.user) {
 		res.status(500).json({ error: 'User missing', code: 'INTERNAL' });
 		return;
@@ -86,6 +88,14 @@ totpRouter.post('/enable', requireAuth, requirePasswordSet, async (req, res) => 
 		return;
 	}
 	const { secret, code } = parsed.data;
+	// Replacing an active second factor is what /disable guards with password
+	// and live code; accepting it here would skip both.
+	if (req.user.totp_enabled) {
+		res
+			.status(400)
+			.json({ error: 'TOTP already enabled. Disable first to re-setup.', code: 'TOTP_ALREADY_ENABLED' });
+		return;
+	}
 
 	if (!verifyTotp(code, secret)) {
 		res.status(401).json({ error: 'Invalid TOTP code', code: 'TOTP_INVALID' });
@@ -100,11 +110,15 @@ totpRouter.post('/enable', requireAuth, requirePasswordSet, async (req, res) => 
 
 	const encrypted = encryptJson<EncryptedSecret>({ type: 'totp', secret });
 	const knex = getDb();
-	await knex('users').where({ id: req.user.id }).update({
+	const updated = await knex('users').where({ id: req.user.id, totp_enabled: 0 }).update({
 		totp_secret: encrypted,
 		totp_enabled: 1,
 		updated_at: new Date().toISOString(),
 	});
+	if (!updated) {
+		res.status(400).json({ error: 'TOTP already enabled.', code: 'TOTP_ALREADY_ENABLED' });
+		return;
+	}
 	record({ user_id: req.user.id, action: 'totp.enabled', ip: req.ip ?? null });
 	res.json({ ok: true });
 });
@@ -113,9 +127,8 @@ totpRouter.post('/enable', requireAuth, requirePasswordSet, async (req, res) => 
 // POST /totp/disable
 // ---------------------------------------------------------------------------
 /**
- * Turning 2FA off must cost at least as much as turning it on.
+ * Turning 2FA off must take more than a session.
  *
- * Enabling requires the password plus a live code from the authenticator.
  * Disabling used to require only the password, so anyone holding a session
  * and the password — the exact pair 2FA exists to be insufficient — could
  * strip the second factor and leave the account password-only from the next
@@ -126,7 +139,7 @@ const DisableSchema = z.object({
 	code: z.string().min(6).max(10),
 });
 
-totpRouter.post('/disable', requireAuth, requirePasswordSet, async (req, res) => {
+totpRouter.post('/disable', async (req, res) => {
 	if (!req.user) {
 		res.status(500).json({ error: 'User missing', code: 'INTERNAL' });
 		return;

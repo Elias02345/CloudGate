@@ -28,7 +28,7 @@ readonly CG_HTTPS_PORT="${CG_HTTPS_PORT:-443}"
 # moving `:latest`, so a re-run installs exactly what was tested. Bumped with
 # every release (scripts/release/check-version.mjs enforces it). Override with
 # CG_VERSION=vX.Y.Z, or pin a digest with CG_IMAGE=ghcr.io/...@sha256:<digest>.
-readonly CG_VERSION="${CG_VERSION:-v0.10.2}"
+readonly CG_VERSION="${CG_VERSION:-v0.11.0}"
 readonly CG_IMAGE_CANDIDATES=(
   "${CG_IMAGE:-ghcr.io/elias02345/cloudgate:${CG_VERSION}}"
 )
@@ -260,8 +260,8 @@ build_image_from_source() {
   banner "Building CloudGate image from source"
   apt_install_if_missing git ca-certificates || return 1
 
-  local workdir="/tmp/cloudgate-build-$$"
-  rm -rf "${workdir}"
+  local workdir
+  workdir="$(mktemp -d)" || return 1
   log "Cloning ${CG_REPO_URL} (branch ${CG_REPO_BRANCH})…"
   if ! git clone --depth 1 --branch "${CG_REPO_BRANCH}" "${CG_REPO_URL}" "${workdir}" >/dev/null 2>&1; then
     err "git clone failed. Check your internet connection."

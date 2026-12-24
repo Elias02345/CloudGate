@@ -9,6 +9,62 @@ _Nothing yet._
 
 ---
 
+## [0.11.0] — 2026-12-25
+
+The Christmas release: a security update after a new audit, and an updater that
+tells the truth. Updating is recommended for every installation, and strongly
+if you use the visitor login for hosts.
+
+> **One last wrong message.** The progress window of *this* update still comes
+> from your old version, so it may say "rolled back" once more. Reload the page
+> and check the version. From 0.11.0 on the message is correct.
+
+### Security
+
+- **The visitor login of protected hosts could be bypassed.** A forged CORS
+  preflight (`OPTIONS`) reached the service behind the login, its answer came
+  back in full, and a second hidden request could be smuggled along. Preflights
+  now carry no body, query or credentials, and only CORS headers are returned.
+- Password and 2FA guessing at the visitor login is limited for parallel
+  requests too, not only for one attempt after another.
+- **Switched-off local-nginx hosts really go offline.** They stayed published,
+  and editing or redeploying could bring any switched-off host back. Leftovers
+  are removed at the first start.
+- An active second factor can no longer be replaced without the old one, and
+  2FA cannot be managed with an API key.
+- A restored backup can no longer bring its own `cloudflared` program.
+- The updater checks the version inside the signed archive and refuses
+  downgrades, so an old signed release cannot be passed off as a new one.
+- Editing a local-nginx host no longer drops its HTTPS certificate and redirect,
+  and renewed certificates are loaded without a restart.
+- First-run setup is refused under a public host name (DNS rebinding). Open
+  CloudGate by IP address or a local name for the setup.
+- Client addresses in the audit log can no longer be forged when CloudGate is
+  published through its own local-nginx host.
+- Event-stream tickets no longer appear in the request log, open streams end
+  when the password changes or the API key is revoked, and API key responses no
+  longer contain the key hash.
+- axios 1.23.0 (GHSA-6746-99mh-37fc, GHSA-26pv-57r2-4g6r) and cloudflared
+  2026.12.2.
+- Releases: the signing key is isolated from the build, release images are
+  built without cached system packages, the store publisher runs foreign code
+  as another user, and nightly images cannot fall behind the stable release.
+
+### Fixed
+
+- **Updates were reported as "rolled back" although they succeeded.** The
+  progress window lost its connection at once and took the still running old
+  version for a rollback. It now only reports what the updater recorded.
+- An update that stops early (disk full, damaged archive) shows its reason
+  instead of "installing" forever.
+- During an update the backend is fully stopped before files or the database
+  are replaced, and the Recovery UI restarts with the new version. This part
+  lives in the container image: pull the new image to get it.
+- The login page asks for the 2FA code. Accounts with 2FA could not sign in
+  through the web UI.
+
+---
+
 ## [0.10.2] — 2026-12-14
 
 ### Security

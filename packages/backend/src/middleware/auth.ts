@@ -104,6 +104,22 @@ export const requireAdmin: RequestHandler = (req: Request, res: Response, next: 
 };
 
 /**
+ * Account security (API keys, second factor, password) is managed from a
+ * browser session only, so a leaked API key cannot be used to take over the
+ * account behind it.
+ */
+export const requireBrowserSession: RequestHandler = (req, res, next) => {
+	if (req.apiKey) {
+		res.status(403).json({
+			error: 'This action requires a browser session, not an API key',
+			code: 'BROWSER_ONLY',
+		});
+		return;
+	}
+	next();
+};
+
+/**
  * Same as requireAuth but BLOCKS if the user must change their password.
  * Use this for routes that should only be reachable after password setup is done.
  */

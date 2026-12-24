@@ -97,7 +97,9 @@ server {
         proxy_set_header X-Forwarded-For "";
         proxy_set_header X-Forwarded-Proto "";
         proxy_set_header X-Forwarded-Host "";
+        {%- unless is_self %}
         proxy_set_header CF-Connecting-IP "";
+        {%- endunless %}
         {%- elsif forwarded_headers == 'client_ip_only' %}
         # forwarded_headers=client_ip_only — exactly one entry, so origins
         # that choke on multi-hop chains still get a usable client IP.
@@ -108,6 +110,12 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-Host $host;
+        {%- endif %}
+        {%- if is_self %}
+        # This host publishes CloudGate itself. CloudGate takes this header
+        # from a local peer as the client address (that is how cloudflared
+        # reports it), so it must not be whatever the visitor sent.
+        proxy_set_header CF-Connecting-IP $remote_addr;
         {%- endif %}
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $cg_conn_upgrade_{{ id }};
@@ -145,6 +153,22 @@ export interface RenderHost {
 interface TemplateHost extends RenderHost {
 	forwarded_headers: ForwardedHeaderMode;
 	host_header: string;
+	is_self: boolean;
+}
+
+/** Ports CloudGate's own nginx and backend answer on inside the container. */
+const OWN_PORTS = new Set([80, 443, 3000, 8080]);
+
+export function isLoopbackHost(value: string): boolean {
+	const h = value
+		.trim()
+		.toLowerCase()
+		.replace(/^\[|\]$/g, '');
+	return h === 'localhost' || h === '::1' || h === '0.0.0.0' || /^127(\.\d{1,3}){3}$/.test(h);
+}
+
+export function pointsAtCloudGate(host: { forward_host: string; forward_port: number }): boolean {
+	return isLoopbackHost(host.forward_host) && OWN_PORTS.has(host.forward_port);
 }
 
 function toTemplateHost(host: RenderHost): TemplateHost {
@@ -161,6 +185,7 @@ function toTemplateHost(host: RenderHost): TemplateHost {
 		forward_host: sanitiseForwardHost(host.forward_host),
 		path_prefix: sanitisePathPrefix(host.path_prefix),
 		forwarded_headers: host.forwarded_headers ?? 'standard',
+		is_self: pointsAtCloudGate(host),
 		// An explicit override is quoted so hostnames can't be read as nginx
 		// syntax; the default is the `$host` variable and must stay bare.
 		host_header: host.http_host_header ? `"${sanitiseHeaderValue(host.http_host_header)}"` : '$host',
@@ -229,7 +254,7 @@ async function nginxTest(): Promise<{ ok: boolean; stderr: string }> {
 	});
 }
 
-async function nginxReload(): Promise<void> {
+export async function nginxReload(): Promise<void> {
 	return new Promise((resolve, reject) => {
 		const proc = spawn('nginx', ['-s', 'reload']);
 		proc.on('close', (code) => (code === 0 ? resolve() : reject(new Error(`nginx reload exit ${code}`))));

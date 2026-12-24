@@ -91,6 +91,28 @@ describe('POST /api/setup — guards (DB still empty)', () => {
 		expect((await res.json()).code).toBe('SETUP_NOT_LOCAL');
 	});
 
+	it('rejects a request made under a public host name (DNS rebinding)', async () => {
+		// fetch() does not allow setting Host, so use the raw client.
+		const { request } = await import('node:http');
+		const res = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+			const req = request(
+				base,
+				{ method: 'POST', headers: { 'Content-Type': 'application/json', Host: 'evil.example.com' } },
+				(r) => {
+					let body = '';
+					r.on('data', (c) => {
+						body += c;
+					});
+					r.on('end', () => resolve({ status: r.statusCode ?? 0, body }));
+				}
+			);
+			req.on('error', reject);
+			req.end(JSON.stringify({ ...validBody, email: 'rebind@example.com' }));
+		});
+		expect(res.status).toBe(403);
+		expect(JSON.parse(res.body).code).toBe('SETUP_NOT_LOCAL_NAME');
+	});
+
 	it('rejects once the setup window has elapsed with SETUP_WINDOW_CLOSED', async () => {
 		const { PROCESS_STARTED_AT } = await import('../src/services/setup-window.js');
 		// Default window is 30 minutes; fast-forward Date.now() past it for the

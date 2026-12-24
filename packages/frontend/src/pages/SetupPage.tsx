@@ -54,11 +54,13 @@ export function SetupPage() {
 		setup.error instanceof ApiError
 			? errCode === 'SETUP_NOT_LOCAL'
 				? t('setup.error_not_local')
-				: errCode === 'SETUP_WINDOW_CLOSED'
-					? t('setup.error_window_closed')
-					: errCode === 'SETUP_DONE'
-						? t('setup.error_already_done')
-						: setup.error.message
+				: errCode === 'SETUP_NOT_LOCAL_NAME'
+					? t('setup.error_not_local_name')
+					: errCode === 'SETUP_WINDOW_CLOSED'
+						? t('setup.error_window_closed')
+						: errCode === 'SETUP_DONE'
+							? t('setup.error_already_done')
+							: setup.error.message
 			: setup.error
 				? t('login.unknown_error')
 				: null;

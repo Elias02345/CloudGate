@@ -110,6 +110,11 @@ function noteFailure(key: string): void {
 		fails.set(key, { count: 1, resetAt: now + WINDOW_MS });
 	} else e.count += 1;
 }
+/** Takes back one noteFailure() — for an attempt that turned out to be valid. */
+function forgetFailure(key: string): void {
+	const e = fails.get(key);
+	if (e && e.count > 0) e.count -= 1;
+}
 const sweeper = setInterval(() => {
 	const now = Date.now();
 	for (const [k, v] of fails) if (v.resetAt <= now) fails.delete(k);
@@ -294,15 +299,20 @@ async function handleAuthPath(req: IncomingMessage, res: ServerResponse, t: Targ
 		return;
 	}
 
+	// Counted before the (slow) password check, not after it: otherwise every
+	// request of a parallel burst passes the limit while the first ones hash.
+	noteFailure(perIp);
+	noteFailure(perHost);
 	const result = await checkHostLogin(
 		t.auth,
 		username,
 		(form.get('password') ?? '').slice(0, 256),
 		(form.get('totp') ?? '').trim() || undefined
 	);
-	if (result !== 'ok') {
-		noteFailure(perIp);
-		noteFailure(perHost);
+	if (result === 'ok') {
+		forgetFailure(perIp);
+		forgetFailure(perHost);
+	} else {
 		log.info({ host: hostname, ip, result }, 'host login failed');
 		page(result === 'totp_invalid' ? 'Invalid or already used code.' : 'Wrong username or password.');
 		return;
@@ -358,6 +368,10 @@ function upstreamOptions(
 	headers['x-forwarded-for'] = clientIp(req);
 	headers['x-forwarded-proto'] = 'https';
 	headers['x-forwarded-host'] = t.host.hostname;
+	// The body arrives here decoded. Without framing of its own, Node writes it
+	// raw after the headers of a GET/DELETE/OPTIONS, and the origin reads it as
+	// the next request (request smuggling).
+	if (!upgrade && req.headers['transfer-encoding']) headers['transfer-encoding'] = 'chunked';
 
 	const isHttps = t.host.forward_scheme === 'https';
 	const rawHost = t.host.forward_host.replace(/^\[|\]$/g, '');
@@ -385,6 +399,52 @@ function proxyHttp(req: IncomingMessage, res: ServerResponse, t: Target): void {
 		res.end('Bad gateway');
 	});
 	req.pipe(up);
+}
+
+/** Response headers of a preflight that a browser acts on. */
+const isPreflightHeader = (k: string): boolean =>
+	k.startsWith('access-control-') || k === 'vary' || k === 'allow';
+
+/**
+ * Relays a CORS preflight for a visitor who is not signed in. Browsers send
+ * preflights without cookies, so this has to work for cross-origin calls
+ * between protected apps — but anyone can send an OPTIONS request, and some
+ * origins answer it like a GET. So the origin only gets what a browser would
+ * send (no body, no query, no credentials, a connection of its own), and the
+ * visitor only gets the CORS answer, never the origin's content.
+ */
+function proxyPreflight(req: IncomingMessage, res: ServerResponse, t: Target): void {
+	const lib = t.host.forward_scheme === 'https' ? https : http;
+	const base = upstreamOptions(req, t, false);
+	const headers: http.OutgoingHttpHeaders = {
+		host: t.hostHeader ?? req.headers.host,
+		origin: req.headers.origin,
+		'x-forwarded-for': clientIp(req),
+		'x-forwarded-proto': 'https',
+		'x-forwarded-host': t.host.hostname,
+	};
+	for (const [k, v] of Object.entries(req.headers))
+		if (k.startsWith('access-control-request-')) headers[k] = v;
+
+	const up = lib.request(
+		{ ...base, headers, path: (req.url ?? '/').split('?')[0], agent: false },
+		(upRes) => {
+			const out: http.OutgoingHttpHeaders = { 'content-length': 0 };
+			for (const [k, v] of Object.entries(upRes.headers)) if (isPreflightHeader(k)) out[k] = v;
+			// A preflight only counts with a 2xx; 204/304 must not carry a length.
+			const status = upRes.statusCode ?? 502;
+			if (status === 204 || status === 304) delete out['content-length'];
+			res.writeHead(status, out).end();
+			upRes.destroy();
+		}
+	);
+	up.on('error', (err) => {
+		if (res.headersSent) return;
+		log.warn({ host: t.host.hostname, err: err.message }, 'origin unreachable');
+		res.writeHead(502, { 'Content-Type': 'text/plain' }).end('Bad gateway');
+	});
+	req.resume();
+	up.end();
 }
 
 function proxyUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, t: Target): void {
@@ -423,15 +483,16 @@ async function onRequest(req: IncomingMessage, res: ServerResponse): Promise<voi
 		await handleAuthPath(req, res, t, url);
 		return;
 	}
-	// A CORS preflight never carries cookies, so it can only be answered by the
-	// origin or not at all; letting it through exposes nothing (no body, no
-	// credentials) and keeps cross-origin calls between protected apps working.
-	const isPreflight =
+	if (await isAuthenticated(req, t)) {
+		proxyHttp(req, res, t);
+		return;
+	}
+	if (
 		req.method === 'OPTIONS' &&
 		typeof req.headers.origin === 'string' &&
-		typeof req.headers['access-control-request-method'] === 'string';
-	if (isPreflight || (await isAuthenticated(req, t))) {
-		proxyHttp(req, res, t);
+		typeof req.headers['access-control-request-method'] === 'string'
+	) {
+		proxyPreflight(req, res, t);
 		return;
 	}
 	const wantsPage =

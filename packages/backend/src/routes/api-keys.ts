@@ -15,7 +15,7 @@
 import { CreateApiKeyRequestSchema } from '@cloudgate/shared';
 import { Router, type Router as RouterType } from 'express';
 import { childLogger } from '../logger.js';
-import { requireAuth, requirePasswordSet } from '../middleware/auth.js';
+import { requireAuth, requireBrowserSession, requirePasswordSet } from '../middleware/auth.js';
 import { createApiKey, listApiKeys, revokeApiKey, rotateApiKey } from '../services/api-keys.js';
 import { record } from '../services/audit.js';
 
@@ -24,23 +24,7 @@ export const apiKeysRouter: RouterType = Router();
 
 const MAX_KEYS_PER_USER = 20;
 
-// Block API-key callers from managing other keys — only browser sessions
-// (JWT) can mint or revoke. Catches the case where a holder of a leaked key
-// tries to enumerate / rotate.
-function blockApiKeyCaller(): import('express').RequestHandler {
-	return (req, res, next) => {
-		if (req.apiKey) {
-			res.status(403).json({
-				error: 'Key management requires a browser session, not an API key',
-				code: 'BROWSER_ONLY',
-			});
-			return;
-		}
-		next();
-	};
-}
-
-apiKeysRouter.use(requireAuth, requirePasswordSet, blockApiKeyCaller());
+apiKeysRouter.use(requireAuth, requirePasswordSet, requireBrowserSession);
 
 // ---------------------------------------------------------------------------
 // GET /api/api-keys

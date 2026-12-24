@@ -6,7 +6,7 @@
 
 [Watch the full demo with sound (50 seconds)](https://github.com/Elias02345/CloudGate/pull/130#issuecomment-7657033372)
 
-**Status:** stable — current release v0.10.2.
+**Status:** stable — current release v0.11.0.
 
 ![CloudGate hosts overview](packaging/assets/screenshots/2-hosts.png)
 
