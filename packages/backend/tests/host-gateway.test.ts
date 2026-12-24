@@ -10,6 +10,7 @@ import { createServer, request, type Server } from 'node:http';
 import { type AddressInfo, connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Duplex } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const HOSTNAME = 'secret.example.test';
@@ -315,6 +316,13 @@ describe('host auth WebSocket upgrade', () => {
 			req.end();
 		});
 	}
+
+	it('has an error handler on the socket before anything else happens', () => {
+		const socket = new Duplex({ read() {}, write: (_c, _e, cb) => cb() });
+		gateway.emit('upgrade', { headers: { host: HOSTNAME } }, socket, Buffer.alloc(0));
+		// Without a handler, emitting 'error' throws.
+		expect(() => socket.emit('error', new Error('ECONNRESET'))).not.toThrow();
+	});
 
 	it('refuses an upgrade without a session and tunnels one with a session', async () => {
 		expect((await upgrade()).status).not.toBe(101);

@@ -25,6 +25,8 @@ if you use the visitor login for hosts.
   preflight (`OPTIONS`) reached the service behind the login, its answer came
   back in full, and a second hidden request could be smuggled along. Preflights
   now carry no body, query or credentials, and only CORS headers are returned.
+- A visitor who dropped a WebSocket connection at the right moment could crash
+  the whole backend. Fixed.
 - Password and 2FA guessing at the visitor login is limited for parallel
   requests too, not only for one attempt after another.
 - **Switched-off local-nginx hosts really go offline.** They stayed published,

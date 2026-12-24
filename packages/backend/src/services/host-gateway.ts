@@ -450,6 +450,7 @@ function proxyPreflight(req: IncomingMessage, res: ServerResponse, t: Target): v
 function proxyUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, t: Target): void {
 	const lib = t.host.forward_scheme === 'https' ? https : http;
 	const up = lib.request(upstreamOptions(req, t, true));
+	socket.once('close', () => up.destroy());
 	up.on('upgrade', (upRes, upSocket, upHead) => {
 		const lines = [`HTTP/1.1 ${upRes.statusCode} ${upRes.statusMessage ?? ''}`];
 		for (let i = 0; i < upRes.rawHeaders.length; i += 2)
@@ -519,6 +520,9 @@ export function startHostGateway(port: number = gatewayPort()): http.Server {
 		});
 	});
 	server.on('upgrade', (req, socket, head) => {
+		// Node hands the socket over without an error handler: a visitor who
+		// disconnects during the checks below would crash the whole backend.
+		socket.on('error', () => socket.destroy());
 		void (async () => {
 			const t = await lookup(req.headers.host);
 			if (!t || !(await isAuthenticated(req, t))) {
