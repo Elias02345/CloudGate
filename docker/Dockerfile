@@ -50,7 +50,7 @@ RUN pnpm --filter @cloudgate/backend deploy --legacy --prod /deploy/backend && \
 # -----------------------------------------------------------------------------
 # Stage 2: runtime
 # -----------------------------------------------------------------------------
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS runtime
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runtime
 
 
 ARG S6_OVERLAY_VERSION=3.2.3.2
