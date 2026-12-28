@@ -15,7 +15,7 @@
 # Base images are pinned by digest (multi-arch index), not just by tag: a tag
 # can be repointed under us. Dependabot's docker ecosystem bumps tag + digest
 # together.
-FROM node:26-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS builder
+FROM node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS builder
 
 WORKDIR /build
 
