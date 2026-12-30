@@ -9,7 +9,7 @@ _Nothing yet._
 
 ---
 
-## [0.11.0] — 2026-12-25
+## [0.11.0] — 2026-12-30
 
 The Christmas release: a security update after a new audit, and an updater that
 tells the truth. Updating is recommended for every installation, and strongly
@@ -46,8 +46,8 @@ if you use the visitor login for hosts.
 - Event-stream tickets no longer appear in the request log, open streams end
   when the password changes or the API key is revoked, and API key responses no
   longer contain the key hash.
-- axios 1.23.0 (GHSA-6746-99mh-37fc, GHSA-26pv-57r2-4g6r) and cloudflared
-  2026.12.2.
+- Dependencies with published advisories: node-forge 1.5.0, axios 1.23.0 and
+  tar 8.2.2. cloudflared 2026.12.2 and current Node and Debian base images.
 - Releases: the signing key is isolated from the build, release images are
   built without cached system packages, the store publisher runs foreign code
   as another user, and nightly images cannot fall behind the stable release.
