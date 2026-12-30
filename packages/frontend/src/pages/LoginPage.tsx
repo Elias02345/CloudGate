@@ -1,24 +1,19 @@
-import {
-	Alert,
-	Anchor,
-	Button,
-	Card,
-	Center,
-	PasswordInput,
-	Stack,
-	Text,
-	TextInput,
-	Title,
-} from '@mantine/core';
+import { Alert, Button, Card, Center, PasswordInput, Stack, TextInput, Title } from '@mantine/core';
 import { useForm } from '@mantine/form';
 import { IconAlertCircle } from '@tabler/icons-react';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useLogin, useMe } from '../api/auth.js';
 import { ApiError } from '../api/client.js';
-import { useRestoreEligibility } from '../api/restore.js';
 import { useSetupStatus } from '../api/setup.js';
+
+/** The password was right, the second factor is missing or was not accepted. */
+const TOTP_ERRORS: Record<string, string | null> = {
+	TOTP_REQUIRED: null,
+	TOTP_INVALID: 'login.totp_invalid',
+	TOTP_REPLAY: 'login.totp_replay',
+};
 
 export function LoginPage() {
 	const { t } = useTranslation();
@@ -26,8 +21,8 @@ export function LoginPage() {
 	const location = useLocation();
 	const { data: me } = useMe();
 	const login = useLogin();
-	const eligibility = useRestoreEligibility();
 	const setupStatus = useSetupStatus();
+	const [needTotp, setNeedTotp] = useState(false);
 
 	// If already logged in, hop straight to the destination.
 	useEffect(() => {
@@ -48,33 +43,41 @@ export function LoginPage() {
 	}, [setupStatus.data, navigate]);
 
 	const form = useForm({
-		initialValues: { email: '', password: '' },
+		initialValues: { email: '', password: '', totp_code: '' },
 		validate: {
 			email: (v) => (/^\S+@\S+\.\S+$/.test(v) ? null : t('login.invalid_email')),
 			password: (v) => (v.length >= 1 ? null : t('login.password_required')),
+			totp_code: (v) => (!needTotp || /^\d{6}$/.test(v) ? null : t('login.totp_format')),
 		},
 	});
 
-	const onSubmit = form.onSubmit(async (values) => {
+	const onSubmit = form.onSubmit(async ({ email, password, totp_code }) => {
 		try {
-			const result = await login.mutateAsync(values);
+			const result = await login.mutateAsync({ email, password, ...(needTotp ? { totp_code } : {}) });
 			const dest = result.must_change_password
 				? '/password'
 				: ((location.state as { from?: string })?.from ?? '/');
 			navigate(dest, { replace: true });
-		} catch {
-			/* error surfaced via login.error below */
+		} catch (err) {
+			// Other errors are surfaced via login.error below.
+			if (err instanceof ApiError && err.code in TOTP_ERRORS) {
+				setNeedTotp(true);
+				form.setFieldValue('totp_code', '');
+			}
 		}
 	});
 
-	const errMessage =
-		login.error instanceof ApiError
-			? login.error.code === 'AUTH_FAILED'
-				? t('login.bad_credentials')
-				: login.error.message
-			: login.error
-				? t('login.unknown_error')
-				: null;
+	const errorText = (err: unknown): string | null => {
+		if (!err) return null;
+		if (!(err instanceof ApiError)) return t('login.unknown_error');
+		if (err.code === 'AUTH_FAILED') return t('login.bad_credentials');
+		if (err.code in TOTP_ERRORS) {
+			const key = TOTP_ERRORS[err.code];
+			return key ? t(key) : null;
+		}
+		return err.message;
+	};
+	const errMessage = errorText(login.error);
 
 	return (
 		<Center mih="calc(100dvh - 2 * var(--app-shell-header-offset, 56px) - 2 * var(--mantine-spacing-md))">
@@ -103,19 +106,23 @@ export function LoginPage() {
 								autoComplete="current-password"
 								required
 							/>
+							{needTotp && (
+								<TextInput
+									label={t('login.totp_code')}
+									description={t('login.totp_hint')}
+									{...form.getInputProps('totp_code')}
+									autoComplete="one-time-code"
+									inputMode="numeric"
+									maxLength={6}
+									autoFocus
+									required
+								/>
+							)}
 							<Button type="submit" fullWidth loading={login.isPending}>
 								{t('login.submit')}
 							</Button>
 						</Stack>
 					</form>
-					{eligibility.data?.fresh && (
-						<Text size="xs" c="dimmed" ta="center">
-							{t('login.restore_hint')}{' '}
-							<Anchor component={Link} to="/restore">
-								{t('login.restore_link')}
-							</Anchor>
-						</Text>
-					)}
 				</Stack>
 			</Card>
 		</Center>

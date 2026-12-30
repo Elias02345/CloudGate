@@ -4,9 +4,9 @@
  */
 export {
 	buildContext,
+	type RenderContext,
+	type RenderHost,
 	readCurrentConfig,
 	renderConfig,
 	writeConfig,
-	type RenderContext,
-	type RenderHost,
 } from './tunnel-providers/cloudflared/config-writer.js';

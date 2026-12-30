@@ -27,10 +27,11 @@ import { UNAUTHORIZED_EVENT } from './api/client.js';
 import { useEventStream } from './api/events.js';
 import { AiChatFab } from './components/AiChat.js';
 import { AppTourProvider } from './components/AppTour.js';
-import { ProtectedRoute } from './components/ProtectedRoute.js';
-import { UpdateBanner } from './components/UpdateBanner.js';
 import { CloudyStage } from './components/cloudy/CloudyStage.js';
 import { CloudyProvider } from './components/cloudy/useCloudy.js';
+import { ImageDriftBanner } from './components/ImageDriftBanner.js';
+import { ProtectedRoute } from './components/ProtectedRoute.js';
+import { UpdateBanner } from './components/UpdateBanner.js';
 import { AiSettingsPage } from './pages/AiSettingsPage.js';
 import { ApiDocsPage } from './pages/ApiDocsPage.js';
 import { ApiKeysPage } from './pages/ApiKeysPage.js';
@@ -45,7 +46,6 @@ import { LoginPage } from './pages/LoginPage.js';
 import { OnboardingPage } from './pages/OnboardingPage.js';
 import { PasswordChangePage } from './pages/PasswordChangePage.js';
 import { PlayitPage } from './pages/PlayitPage.js';
-import { RestorePage } from './pages/RestorePage.js';
 import { SettingsPage } from './pages/SettingsPage.js';
 import { SetupPage } from './pages/SetupPage.js';
 import { TunnelsPage } from './pages/TunnelsPage.js';
@@ -195,10 +195,11 @@ export function App() {
 					 * longer turns routine navigation into waiting.
 					 */}
 					<AppShell.Main key={location.pathname} className="cg-page">
+						{showShell && <ImageDriftBanner />}
 						<Routes>
 							<Route path="/login" element={<LoginPage />} />
 							<Route path="/setup" element={<SetupPage />} />
-							<Route path="/restore" element={<RestorePage />} />
+							<Route path="/restore" element={<Navigate to="/backup" replace />} />
 							<Route
 								path="/onboarding"
 								element={

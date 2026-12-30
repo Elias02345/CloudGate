@@ -63,7 +63,10 @@
     "created_title": "Save this key — it won't be shown again",
     "shown_once_warning": "This is the only time you will see this key. Copy it now and store it securely. CloudGate cannot show it again.",
     "prefix_label": "Prefix (visible in DB + logs)",
-    "usage_hint": "Use as a Bearer token in the Authorization header:"
+    "usage_hint": "Use as a Bearer token in the Authorization header:",
+    "mcp_title": "Agent access (MCP)",
+    "mcp_intro": "Hermes Agent and other MCP clients can monitor and manage CloudGate. Create a key, store it as CLOUDGATE_API_KEY in ~/.hermes/.env and add this to ~/.hermes/config.yaml. Other clients need the same URL and Bearer header.",
+    "mcp_scope_hint": "A read key only monitors. An admin key can also publish, change and delete hosts and restart tunnels."
   },
   "api_docs": {
     "download_spec": "Download OpenAPI 3.1 (JSON)",
@@ -167,6 +170,7 @@
     "title_success": "Updated to {{version}}",
     "title_failed": "Update failed",
     "title_rolled_back": "Update rolled back",
+    "title_unknown": "Update result unclear",
     "from_to": "from {{from}} → to {{to}}",
     "phase_connecting": "Connecting…",
     "phase_streaming": "Live",
@@ -174,6 +178,7 @@
     "phase_success": "Success",
     "phase_failed": "Failed",
     "phase_rolled_back": "Rolled back",
+    "phase_unknown": "Unclear",
     "polling_health": "Polling /api/health",
     "health_polling_hint": "Backend is offline while it applies the swap; we ping /api/health every 2 seconds to detect the restart.",
     "stage_lock": "Reserve update slot",
@@ -196,6 +201,8 @@
     "rolled_back_body": "CloudGate detected a problem and restored the previous version. Reason:",
     "failed_title": "Update failed before swap",
     "failed_body": "Nothing was changed. Check the terminal output for the cause.",
+    "unknown_title": "No result from the updater",
+    "unknown_body": "There is no result for this update, for example because the container was restarted in the middle of it. Reload the page and check the installed version. The terminal below and the container log show where the update stands.",
     "open_recovery": "Open Recovery UI →"
   },
   "login": {
@@ -207,9 +214,12 @@
     "password_required": "Password is required",
     "failed": "Login failed",
     "bad_credentials": "Email or password is incorrect.",
-    "unknown_error": "Something went wrong. Try again in a moment.",
-    "restore_hint": "Have a backup from a previous CloudGate install?",
-    "restore_link": "Restore it"
+    "totp_code": "2FA code",
+    "totp_hint": "Six-digit code from your authenticator app.",
+    "totp_format": "The code has 6 digits",
+    "totp_invalid": "The 2FA code is not correct.",
+    "totp_replay": "This code was already used. Wait for the next one.",
+    "unknown_error": "Something went wrong. Try again in a moment."
   },
   "onboarding": {
     "title": "Welcome to CloudGate",
@@ -280,7 +290,7 @@
     "close": "Close",
     "last": "Finish",
     "next": "Next",
-    "next_progress": "Next ({step} of {steps})",
+    "next_progress": "Next ({current} of {total})",
     "skip": "Skip tour",
     "stop_1_title": "Welcome to CloudGate",
     "stop_1_body": "Quick guided tour — about a minute. We'll walk through every page and show you what's where. Press Skip any time to dismiss.",
@@ -308,19 +318,6 @@
     "stop_12_title": "Support development",
     "stop_12_body": "CloudGate is MIT licensed and maintained by one person. If it saves you a Sunday afternoon, a small tip is hugely appreciated — but starring on GitHub helps just as much."
   },
-  "restore": {
-    "title": "Restore from backup",
-    "intro": "Upload an encrypted .cgbk file from a previous CloudGate install. This only works on a fresh container — your existing data is protected.",
-    "back_to_login": "← back to login",
-    "file_field": "Backup file (.cgbk)",
-    "passphrase_field": "Passphrase",
-    "submit": "Restore now",
-    "note": "After restore, the container needs to restart (a single 'docker restart cloudgate' or simply restart the host).",
-    "success_title": "Restore successful",
-    "success_body": "{{files}} files restored ({{mb}} MB total). Restart the container, then login with your previous credentials.",
-    "go_to_login": "Go to login",
-    "restart_hint": "Run: docker restart cloudgate"
-  },
   "setup": {
     "title": "Create your admin account",
     "intro": "Choose the email, name and password for your admin account. This page appears only once, on a fresh install.",
@@ -328,11 +325,12 @@
     "submit": "Create my admin account",
     "failed": "Setup failed",
     "error_not_local": "Setup is only allowed from your local network. Open CloudGate from a device in your LAN (or over a VPN such as Tailscale), not through a public tunnel.",
+    "error_not_local_name": "Setup is only allowed through a local address. Open CloudGate directly by its IP address, for example http://192.168.1.10:8080. Afterwards you can use your domain as usual.",
     "error_window_closed": "Setup has closed for security. Restart the CloudGate container/app to reopen it for a while.",
     "error_already_done": "An admin account already exists. Go to the login page instead.",
     "window_closed_title": "Setup closed",
     "window_closed_body": "Setup is only open for a short time after CloudGate starts, for security. Restart the container/app to reopen it.",
-    "restore_link": "Restore from a backup instead"
+    "restore_hint": "Have a backup from a previous install? Finish this setup first, then restore it on the Backup page."
   },
   "backup": {
     "title": "Backup & Restore",
@@ -759,5 +757,19 @@
     "hint_java": "TCP via playit. Without a domain players paste the free playit address shown after deploy (Java players can leave out the port; playit publishes its own SRV record). With a domain, an SRV record lets players join with just your hostname.",
     "hint_bedrock": "UDP via playit. Bedrock cannot read SRV — players must enter the assigned host:port directly. CloudGate shows the exact string to copy after deploy.",
     "srv_join": "{{hostname}} (SRV → {{target}}:{{port}})"
+  },
+  "image_drift": {
+    "title": "Your CloudGate container image is out of date",
+    "intro": "CloudGate updated itself, but some security fixes live in the container image, and an update inside CloudGate cannot replace them. Until you pull the new image, this installation is missing:",
+    "problem": {
+      "recovery_proxy": "The Recovery UI is reachable from the normal web interface.",
+      "frame_headers": "Protection against other websites embedding CloudGate in a frame.",
+      "nginx_hardening": "Protection against forged IP addresses in the audit log, and backup restores larger than 1 MB.",
+      "recovery_vhost": "In recovery mode: access restricted to your local network, with tunnel traffic blocked."
+    },
+    "compose": "Installed with Docker Compose: run this in the folder that holds your docker-compose.yml:",
+    "installer": "Installed with the CloudGate installer script: run it again (it keeps your data):",
+    "platform": "Update CloudGate through your platform: Unraid → Docker → Update, TrueNAS → Apps → Update, Umbrel or ZimaOS → App Store.",
+    "data_safe": "Your data in /data (or the cloudgate-data volume) stays as it is. This notice disappears once the new image is running."
   }
 }

@@ -63,7 +63,10 @@
     "created_title": "Speicher diesen Key — er wird nicht mehr angezeigt",
     "shown_once_warning": "Das ist die einzige Gelegenheit, den Key zu sehen. Jetzt kopieren und sicher speichern. CloudGate kann ihn nicht erneut anzeigen.",
     "prefix_label": "Prefix (in DB + Logs sichtbar)",
-    "usage_hint": "Als Bearer-Token im Authorization-Header verwenden:"
+    "usage_hint": "Als Bearer-Token im Authorization-Header verwenden:",
+    "mcp_title": "Agenten-Zugriff (MCP)",
+    "mcp_intro": "Hermes Agent und andere MCP-Clients können CloudGate überwachen und verwalten. Key erstellen, als CLOUDGATE_API_KEY in ~/.hermes/.env ablegen und dies in ~/.hermes/config.yaml eintragen. Andere Clients brauchen dieselbe URL und denselben Bearer-Header.",
+    "mcp_scope_hint": "Ein read-Key überwacht nur. Ein admin-Key kann außerdem Hosts veröffentlichen, ändern und löschen und Tunnel neu starten."
   },
   "api_docs": {
     "download_spec": "OpenAPI 3.1 herunterladen (JSON)",
@@ -167,6 +170,7 @@
     "title_success": "Aktualisiert auf {{version}}",
     "title_failed": "Update fehlgeschlagen",
     "title_rolled_back": "Update zurückgerollt",
+    "title_unknown": "Update-Ergebnis unklar",
     "from_to": "von {{from}} → nach {{to}}",
     "phase_connecting": "Verbinde…",
     "phase_streaming": "Live",
@@ -174,6 +178,7 @@
     "phase_success": "Erfolgreich",
     "phase_failed": "Fehlgeschlagen",
     "phase_rolled_back": "Zurückgerollt",
+    "phase_unknown": "Unklar",
     "polling_health": "Prüfe /api/health",
     "health_polling_hint": "Backend ist offline während das neue /app/ getauscht wird; wir pingen /api/health alle 2 Sekunden um den Neustart zu erkennen.",
     "stage_lock": "Update-Slot reservieren",
@@ -196,6 +201,8 @@
     "rolled_back_body": "CloudGate hat ein Problem erkannt und die vorherige Version wiederhergestellt. Grund:",
     "failed_title": "Update fehlgeschlagen vor dem Swap",
     "failed_body": "Es wurde nichts geändert. Schau ins Terminal für die Ursache.",
+    "unknown_title": "Kein Ergebnis vom Updater",
+    "unknown_body": "Zu diesem Update liegt kein Ergebnis vor, zum Beispiel weil der Container währenddessen neu gestartet wurde. Lade die Seite neu und prüfe die installierte Version. Das Terminal unten und das Container-Log zeigen, wo das Update steht.",
     "open_recovery": "Recovery-UI öffnen →"
   },
   "login": {
@@ -207,9 +214,12 @@
     "password_required": "Passwort erforderlich",
     "failed": "Anmeldung fehlgeschlagen",
     "bad_credentials": "E-Mail oder Passwort ist falsch.",
-    "unknown_error": "Etwas ging schief. Bitte erneut versuchen.",
-    "restore_hint": "Hast du ein Backup von einer früheren CloudGate-Installation?",
-    "restore_link": "Wiederherstellen"
+    "totp_code": "2FA-Code",
+    "totp_hint": "Sechsstelliger Code aus deiner Authenticator-App.",
+    "totp_format": "Der Code besteht aus 6 Ziffern",
+    "totp_invalid": "Der 2FA-Code stimmt nicht.",
+    "totp_replay": "Dieser Code wurde schon benutzt. Warte auf den nächsten.",
+    "unknown_error": "Etwas ging schief. Bitte erneut versuchen."
   },
   "onboarding": {
     "title": "Willkommen bei CloudGate",
@@ -280,7 +290,7 @@
     "close": "Schließen",
     "last": "Fertig",
     "next": "Weiter",
-    "next_progress": "Weiter ({step} von {steps})",
+    "next_progress": "Weiter ({current} von {total})",
     "skip": "Tour überspringen",
     "stop_1_title": "Willkommen bei CloudGate",
     "stop_1_body": "Kurzer geführter Rundgang — circa eine Minute. Wir gehen jede Seite durch und zeigen dir, was wo liegt. 'Überspringen' bricht jederzeit ab.",
@@ -308,19 +318,6 @@
     "stop_12_title": "Entwicklung unterstützen",
     "stop_12_body": "CloudGate ist MIT-lizenziert und wird von einer Person gepflegt. Wenn es dir einen Sonntag spart, freue ich mich riesig über eine Spende — aber ein Star auf GitHub hilft genauso viel."
   },
-  "restore": {
-    "title": "Aus Backup wiederherstellen",
-    "intro": "Lade eine verschlüsselte .cgbk-Datei von einer früheren CloudGate-Installation hoch. Funktioniert nur auf einem frischen Container — bestehende Daten sind geschützt.",
-    "back_to_login": "← zurück zum Login",
-    "file_field": "Backup-Datei (.cgbk)",
-    "passphrase_field": "Passphrase",
-    "submit": "Jetzt wiederherstellen",
-    "note": "Nach der Wiederherstellung muss der Container neu starten (einmal 'docker restart cloudgate' oder Host neu starten).",
-    "success_title": "Wiederherstellung erfolgreich",
-    "success_body": "{{files}} Dateien wiederhergestellt ({{mb}} MB gesamt). Container neu starten, dann mit deinen bisherigen Zugangsdaten anmelden.",
-    "go_to_login": "Zum Login",
-    "restart_hint": "Ausführen: docker restart cloudgate"
-  },
   "setup": {
     "title": "Admin-Account anlegen",
     "intro": "Wähle E-Mail, Namen und Passwort für deinen Admin-Account. Diese Seite erscheint nur einmal, bei einer neuen Installation.",
@@ -328,11 +325,12 @@
     "submit": "Admin-Account anlegen",
     "failed": "Einrichtung fehlgeschlagen",
     "error_not_local": "Die Einrichtung ist nur aus deinem lokalen Netzwerk erlaubt. Öffne CloudGate von einem Gerät in deinem LAN (oder über ein VPN wie Tailscale), nicht über einen öffentlichen Tunnel.",
+    "error_not_local_name": "Die Einrichtung ist nur über eine lokale Adresse erlaubt. Öffne CloudGate direkt über die IP-Adresse, zum Beispiel http://192.168.1.10:8080. Danach kannst du deine Domain ganz normal verwenden.",
     "error_window_closed": "Die Einrichtung ist aus Sicherheitsgründen geschlossen. Starte den CloudGate-Container/die App neu, um sie erneut zu öffnen.",
     "error_already_done": "Es existiert bereits ein Admin-Account. Gehe stattdessen zur Login-Seite.",
     "window_closed_title": "Einrichtung geschlossen",
     "window_closed_body": "Die Einrichtung ist aus Sicherheitsgründen nur kurz nach dem Start von CloudGate offen. Starte den Container/die App neu, um sie erneut zu öffnen.",
-    "restore_link": "Stattdessen aus Backup wiederherstellen"
+    "restore_hint": "Du hast ein Backup einer früheren Installation? Schließe zuerst diese Einrichtung ab und stelle es dann auf der Backup-Seite wieder her."
   },
   "backup": {
     "title": "Backup & Wiederherstellung",
@@ -759,5 +757,19 @@
     "hint_java": "TCP über playit. Ohne Domain fügen Spieler die nach dem Deploy angezeigte kostenlose playit-Adresse ein (Java-Spieler brauchen dabei keinen Port, playit setzt selbst einen SRV-Eintrag). Mit Domain lässt ein SRV-Eintrag Spieler nur mit deinem Hostnamen beitreten.",
     "hint_bedrock": "UDP über playit. Bedrock kann kein SRV lesen — Spieler müssen den zugewiesenen Host:Port direkt eingeben. CloudGate zeigt nach dem Deploy den genauen String zum Kopieren.",
     "srv_join": "{{hostname}} (SRV → {{target}}:{{port}})"
+  },
+  "image_drift": {
+    "title": "Dein CloudGate-Container-Image ist veraltet",
+    "intro": "CloudGate hat sich selbst aktualisiert, aber einige Sicherheitsfixes stecken im Container-Image, und ein Update in CloudGate kann sie nicht ersetzen. Bis du das neue Image ziehst, fehlt dieser Installation:",
+    "problem": {
+      "recovery_proxy": "Die Recovery-UI ist über die normale Weboberfläche erreichbar.",
+      "frame_headers": "Schutz davor, dass andere Websites CloudGate in einem Frame einbetten.",
+      "nginx_hardening": "Schutz vor gefälschten IP-Adressen im Audit-Log und Backup-Wiederherstellungen über 1 MB.",
+      "recovery_vhost": "Im Recovery-Modus: Zugriff nur aus deinem lokalen Netz, Tunnel-Zugriffe gesperrt."
+    },
+    "compose": "Mit Docker Compose installiert: führe das im Ordner mit deiner docker-compose.yml aus:",
+    "installer": "Mit dem CloudGate-Installer installiert: führe ihn erneut aus (deine Daten bleiben erhalten):",
+    "platform": "Aktualisiere CloudGate über deine Plattform: Unraid → Docker → Update, TrueNAS → Apps → Update, Umbrel oder ZimaOS → App Store.",
+    "data_safe": "Deine Daten in /data (bzw. im Volume cloudgate-data) bleiben unverändert. Dieser Hinweis verschwindet, sobald das neue Image läuft."
   }
 }

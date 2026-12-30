@@ -24,13 +24,18 @@ readonly CG_CONTAINER="${CG_CONTAINER:-cloudgate}"
 readonly CG_VOLUME="${CG_VOLUME:-cloudgate-data}"
 readonly CG_HTTP_PORT="${CG_HTTP_PORT:-80}"
 readonly CG_HTTPS_PORT="${CG_HTTPS_PORT:-443}"
+# The release this installer installs: a fixed, versioned tag rather than the
+# moving `:latest`, so a re-run installs exactly what was tested. Bumped with
+# every release (scripts/release/check-version.mjs enforces it). Override with
+# CG_VERSION=vX.Y.Z, or pin a digest with CG_IMAGE=ghcr.io/...@sha256:<digest>.
+readonly CG_VERSION="${CG_VERSION:-v0.11.0}"
 readonly CG_IMAGE_CANDIDATES=(
-  "${CG_IMAGE:-ghcr.io/elias02345/cloudgate:latest}"
+  "${CG_IMAGE:-ghcr.io/elias02345/cloudgate:${CG_VERSION}}"
 )
 readonly CG_REPO_URL="https://github.com/Elias02345/CloudGate.git"
-# Default branch for source builds (used only when no prebuilt image could be
-# pulled — see build_image_from_source). `main` carries the stable releases.
-readonly CG_REPO_BRANCH="${CG_REPO_BRANCH:-main}"
+# Ref for source builds (used only when no prebuilt image could be pulled —
+# see build_image_from_source): the same release tag, never the moving `main`.
+readonly CG_REPO_BRANCH="${CG_REPO_BRANCH:-${CG_VERSION}}"
 
 readonly LOG_PREFIX="[cloudgate]"
 
@@ -255,8 +260,8 @@ build_image_from_source() {
   banner "Building CloudGate image from source"
   apt_install_if_missing git ca-certificates || return 1
 
-  local workdir="/tmp/cloudgate-build-$$"
-  rm -rf "${workdir}"
+  local workdir
+  workdir="$(mktemp -d)" || return 1
   log "Cloning ${CG_REPO_URL} (branch ${CG_REPO_BRANCH})…"
   if ! git clone --depth 1 --branch "${CG_REPO_BRANCH}" "${CG_REPO_URL}" "${workdir}" >/dev/null 2>&1; then
     err "git clone failed. Check your internet connection."
@@ -318,11 +323,18 @@ start_container() {
   fi
 
   log "Starting from image: ${image}"
+  # Same hardening as docker/docker-compose.yml: no privilege escalation via
+  # setuid binaries, and only the capabilities the image actually uses
+  # (s6 drops privileges, nginx binds 80/443, bootstrap chowns /data).
   if ! docker run -d \
       --name "${CG_CONTAINER}" \
       -p "${CG_HTTP_PORT}:80" \
       -p "${CG_HTTPS_PORT}:443" \
       -v "${CG_VOLUME}:/data" \
+      --security-opt no-new-privileges:true \
+      --cap-drop ALL \
+      --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add KILL \
+      --cap-add NET_BIND_SERVICE --cap-add SETGID --cap-add SETUID \
       --restart unless-stopped \
       "${image}" >/dev/null; then
     err "docker run failed"

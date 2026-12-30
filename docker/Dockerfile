@@ -12,7 +12,10 @@
 # -----------------------------------------------------------------------------
 # Stage 1: builder
 # -----------------------------------------------------------------------------
-FROM node:22-bookworm-slim AS builder
+# Base images are pinned by digest (multi-arch index), not just by tag: a tag
+# can be repointed under us. Dependabot's docker ecosystem bumps tag + digest
+# together.
+FROM node:26-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS builder
 
 WORKDIR /build
 
@@ -24,7 +27,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
-RUN corepack enable && corepack prepare pnpm@9.15.0 --activate
+# Node 25+ no longer ships corepack. Keep in step with "packageManager".
+RUN npm install -g pnpm@11.29.0
 
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml* tsconfig.base.json ./
 COPY packages/shared/package.json ./packages/shared/
@@ -33,24 +37,24 @@ COPY packages/frontend/package.json ./packages/frontend/
 COPY packages/recovery-ui/package.json ./packages/recovery-ui/
 
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
-    pnpm install --frozen-lockfile=false
+    pnpm install --frozen-lockfile
 
 COPY packages/ ./packages/
 
 RUN pnpm -r run build
 
-# Prune to production-only deps for runtime image (pnpm 9 syntax)
-RUN pnpm --filter @cloudgate/backend deploy --prod /deploy/backend && \
-    pnpm --filter @cloudgate/recovery-ui deploy --prod /deploy/recovery-ui
+# Prune to production-only deps for runtime image
+RUN pnpm --filter @cloudgate/backend deploy --legacy --prod /deploy/backend && \
+    pnpm --filter @cloudgate/recovery-ui deploy --legacy --prod /deploy/recovery-ui
 
 # -----------------------------------------------------------------------------
 # Stage 2: runtime
 # -----------------------------------------------------------------------------
-FROM debian:bookworm-slim AS runtime
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runtime
 
 
-ARG S6_OVERLAY_VERSION=3.2.0.0
-ARG CLOUDFLARED_VERSION=2026.9.1
+ARG S6_OVERLAY_VERSION=3.2.3.2
+ARG CLOUDFLARED_VERSION=2026.12.2
 ARG TARGETARCH
 
 # Install runtime deps
@@ -58,6 +62,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
     gnupg \
+    libatomic1 \
     nginx \
     sqlite3 \
     tini \
@@ -65,47 +70,25 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     procps \
  && rm -rf /var/lib/apt/lists/*
 
-# Install Node 22 runtime from the official NodeSource apt repository instead of
-# piping deb.nodesource.com's install script into bash as root. The GPG key is
-# still fetched over plain TLS (same trust root as before), but from here on
-# apt itself verifies the Release file's signature against that pinned keyring
-# for every package it installs — not just this one curl — instead of a shell
-# script executing unverified as root.
-# Key fingerprint (informational, checked manually against nodesource.com docs):
-#   6F71 F525 2828 41EE DAF8 51B4 2F59 B5F9 9B1B E0B4
-RUN set -eux; \
-    mkdir -p /etc/apt/keyrings; \
-    curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
-      | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg; \
-    chmod 644 /etc/apt/keyrings/nodesource.gpg; \
-    node_arch="$(dpkg --print-architecture)"; \
-    { \
-      echo "Types: deb"; \
-      echo "URIs: https://deb.nodesource.com/node_22.x"; \
-      echo "Suites: nodistro"; \
-      echo "Components: main"; \
-      echo "Architectures: ${node_arch}"; \
-      echo "Signed-By: /etc/apt/keyrings/nodesource.gpg"; \
-    } > /etc/apt/sources.list.d/nodesource.sources; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends nodejs; \
-    rm -rf /var/lib/apt/lists/*
+# Node runtime: the binary from the same official image the build used, so no
+# third-party apt repository and no second Node version to keep in step.
+# libatomic1 (installed above) is its only extra system dependency.
+COPY --from=builder /usr/local/bin/node /usr/local/bin/node
+RUN node --version
 
 # Install cloudflared (official .deb), pinned to an exact release tag (not
 # "latest", which is a moving target that makes the image unreproducible) and
-# verified against a SHA256 computed ourselves — Cloudflare does not publish a
-# checksum file alongside these .deb release assets, so there is nothing to
-# fetch-and-compare here; the hash was obtained by downloading each arch's .deb
-# and hashing it directly:
-#   curl -fsSL -o cloudflared-linux-amd64.deb \
-#     https://github.com/cloudflare/cloudflared/releases/download/2026.9.1/cloudflared-linux-amd64.deb
-#   sha256sum cloudflared-linux-amd64.deb
-# (repeated for cloudflared-linux-arm64.deb). Re-derive and update both hashes
-# whenever CLOUDFLARED_VERSION is bumped.
+# verified against a hard-coded SHA256. Cloudflare lists the checksums in the
+# release notes, and the GitHub API reports the digest of each asset; both have
+# to agree before a hash goes in here:
+#   gh api repos/cloudflare/cloudflared/releases/tags/<version> \
+#     --jq '.assets[] | [.name, .digest] | @tsv'
+# Update both hashes whenever CLOUDFLARED_VERSION is bumped (and the ones in
+# packages/backend/src/services/tunnel-providers/cloudflared/binary.ts).
 RUN set -eux; \
     case "$TARGETARCH" in \
-      amd64) cf_arch="amd64"; cf_sha256="3be76adc4185d36a0bfb4c2dd8663292f0ed363797f2180333b513b43c81d419" ;; \
-      arm64) cf_arch="arm64"; cf_sha256="2a870d5bf6ea74d16c0923b804eabbf4943f1fd7c63a5c20fd41cc66b629c725" ;; \
+      amd64) cf_arch="amd64"; cf_sha256="a260a36f2ca67f64f71c8cdfda0e1c7a5c8bc32c6da0bb186f4a3e4481a11ac9" ;; \
+      arm64) cf_arch="arm64"; cf_sha256="4965447dd47f3a30d3a98cc6b2f17e3bdacf2576d7a987a934b38986397caa33" ;; \
       *) echo "Unsupported arch $TARGETARCH"; exit 1 ;; \
     esac; \
     curl -fsSL -o /tmp/cloudflared.deb \
@@ -123,17 +106,17 @@ RUN set -eux; \
 # downloaded tarballs (and cross-checked against the published .sha256 files,
 # which matched):
 #   curl -fsSL -o s6-overlay-noarch.tar.xz \
-#     https://github.com/just-containers/s6-overlay/releases/download/v3.2.0.0/s6-overlay-noarch.tar.xz
+#     https://github.com/just-containers/s6-overlay/releases/download/v3.2.3.2/s6-overlay-noarch.tar.xz
 #   sha256sum s6-overlay-noarch.tar.xz
 # (repeated for s6-overlay-x86_64.tar.xz and s6-overlay-aarch64.tar.xz). Update
 # these hashes whenever S6_OVERLAY_VERSION is bumped.
 RUN set -eux; \
     case "$TARGETARCH" in \
-      amd64) s6_arch="x86_64"; s6_arch_sha256="ad982a801bd72757c7b1b53539a146cf715e640b4d8f0a6a671a3d1b560fe1e2" ;; \
-      arm64) s6_arch="aarch64"; s6_arch_sha256="868973e98210257bba725ff5b17aa092008c9a8e5174499e38ba611a8fc7e473" ;; \
+      amd64) s6_arch="x86_64"; s6_arch_sha256="e6befcc96a437a3831386ecfc51808c5d3e939dc5fe3c02ae9284599e8aa2408" ;; \
+      arm64) s6_arch="aarch64"; s6_arch_sha256="b17f17a82e7a515c682a91edaf2ffdabb73f891981b6c1fd712115693a2f8b4c" ;; \
       *) echo "Unsupported arch $TARGETARCH"; exit 1 ;; \
     esac; \
-    s6_noarch_sha256="4b0c0907e6762814c31850e0e6c6762c385571d4656eb8725852b0b1586713b6"; \
+    s6_noarch_sha256="5379750ed30a84bbd2e2dd74847ba6b5bd29cd0b2e3ea2ec58049b57eb2eda12"; \
     curl -fsSL -o /tmp/s6-noarch.tar.xz \
       "https://github.com/just-containers/s6-overlay/releases/download/v${S6_OVERLAY_VERSION}/s6-overlay-noarch.tar.xz"; \
     curl -fsSL -o /tmp/s6-arch.tar.xz \
@@ -166,8 +149,9 @@ RUN mkdir -p /var/log/nginx /var/lib/nginx /run/nginx \
 
 # Unprivileged account for the recovery UI.
 #
-# The recovery UI has no authentication of its own — it has to work when the
-# backend, and therefore auth, is broken — and it can move /data aside or
+# The recovery UI cannot use the backend's login — it has to work when the
+# backend, and therefore auth, is broken; a startup token printed to the
+# container log is its only credential — and it can move /data aside or
 # restore a database over the live one. That is the service where an
 # unexpected bug is least acceptable as root, and the only one that can drop
 # privileges cheaply: it touches nothing but /data.

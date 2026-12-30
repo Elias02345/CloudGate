@@ -7,6 +7,8 @@
  * the user's Cloudflare zone accordingly.
  */
 
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import {
 	type HostAdvancedOptions,
 	HostAdvancedOptionsSchema,
@@ -14,18 +16,26 @@ import {
 	type ProviderEdgeEndpoint,
 	type TunnelProviderName,
 } from '@cloudgate/shared';
+import { dataPath } from '../config.js';
 import { getDb } from '../db/db.js';
 import { childLogger } from '../logger.js';
 import { decryptCredentials } from './cf-account.js';
 import {
 	CloudflareApiError,
 	deleteDnsRecord,
+	findDnsRecordsByName,
 	upsertCnameRecord,
 	upsertSrvRecord,
 } from './cloudflare-client.js';
-import { verifyDns } from './dns-verify.js';
+import { verifyDns, type ZoneRecord } from './dns-verify.js';
 import { publish } from './events.js';
-import { removeHostConfig, writeHostConfig } from './nginx-config.js';
+import {
+	isLoopbackHost,
+	pointsAtCloudGate,
+	type RenderHost,
+	removeHostConfig,
+	writeHostConfig,
+} from './nginx-config.js';
 import { getProvider } from './tunnel-providers/index.js';
 import type { HostBinding } from './tunnel-providers/types.js';
 import { probeUpstream } from './upstream-probe.js';
@@ -36,6 +46,7 @@ interface HostRow {
 	id: number;
 	tunnel_id: number | null;
 	cf_zone_id: number | null;
+	enabled: number;
 	mode: string;
 	protocol: string;
 	hostname: string;
@@ -72,14 +83,6 @@ function parseHostType(meta: string | null | undefined): string | undefined {
 	}
 }
 
-function isLoopbackHost(value: string): boolean {
-	const h = value
-		.trim()
-		.toLowerCase()
-		.replace(/^\[|\]$/g, '');
-	return h === 'localhost' || h === '::1' || h === '0.0.0.0' || /^127(\.\d{1,3}){3}$/.test(h);
-}
-
 export async function deployHost(hostId: number): Promise<void> {
 	const knex = getDb();
 	const host = await knex<HostRow>('proxy_hosts').where({ id: hostId }).first();
@@ -93,6 +96,13 @@ export async function deployHost(hostId: number): Promise<void> {
 		const msg = 'Port 8001 on this machine is the CloudGate Recovery UI and cannot be published as a host.';
 		await knex('proxy_hosts').where({ id: hostId }).update({ last_error: msg });
 		throw new Error(msg);
+	}
+
+	// Edit, redeploy, tunnel re-sync and bulk actions all end up here, and none
+	// of them may bring a host back that its owner switched off.
+	if (!host.enabled) {
+		await undeployHost(hostId);
+		return;
 	}
 
 	if (host.mode === 'local_nginx') {
@@ -221,7 +231,7 @@ async function writeDnsForEdge(host: HostRow, edge: ProviderEdgeEndpoint): Promi
 async function loadZoneToken(cfZoneId: number): Promise<{ token: string; zone_id: string }> {
 	const knex = getDb();
 	const zoneRow = await knex<{ zone_id: string; cloudflare_account_id: number }>('cf_zones')
-		.where({ id: cfZoneId })
+		.where('id', cfZoneId)
 		.first();
 	if (!zoneRow) throw new Error('zone not found');
 
@@ -237,6 +247,22 @@ async function loadZoneToken(cfZoneId: number): Promise<{ token: string; zone_id
 		throw new Error('OAuth zone credentials unsupported in this release');
 	}
 	return { token: creds.token, zone_id: zoneRow.zone_id };
+}
+
+/**
+ * Record lookup for DNS verification: reads what Cloudflare holds for the
+ * hostname, since a proxied CNAME is invisible in public DNS. Undefined
+ * when the host has no zone attached.
+ */
+export function zoneRecordLookup(
+	cfZoneId: number | null,
+	hostname: string
+): (() => Promise<ZoneRecord[]>) | undefined {
+	if (!cfZoneId) return undefined;
+	return async () => {
+		const { token, zone_id } = await loadZoneToken(cfZoneId);
+		return findDnsRecordsByName(token, zone_id, hostname);
+	};
 }
 
 async function persistDnsRecordId(hostId: number, recordId: string): Promise<void> {
@@ -269,22 +295,78 @@ function parseAdvanced(raw: string | null | undefined): HostAdvancedOptions {
 // ---------------------------------------------------------------------------
 // local_nginx (unchanged)
 // ---------------------------------------------------------------------------
+/** Certificate files stored for a host, if they are really there. */
+function storedCert(meta: string | null | undefined): Pick<RenderHost, 'cert_path' | 'cert_key_path'> {
+	try {
+		const m = JSON.parse(meta || '{}') as { cert_path?: unknown; cert_key_path?: unknown };
+		if (typeof m.cert_path !== 'string' || typeof m.cert_key_path !== 'string') return {};
+		// These end up in the nginx config: only our own certificate directory,
+		// and nothing that could end the directive.
+		const root = `${dataPath('nginx', 'certs')}/`;
+		for (const p of [m.cert_path, m.cert_key_path]) {
+			if (!p.startsWith(root) || p.includes('..') || /[\s;{}"'\\]/.test(p) || !existsSync(p)) return {};
+		}
+		return { cert_path: m.cert_path, cert_key_path: m.cert_key_path };
+	} catch {
+		return {};
+	}
+}
+
+/** The one place that turns a host row into its nginx config input. */
+function toRenderHost(host: HostRow): RenderHost {
+	const adv = parseAdvanced(host.advanced_options);
+	return {
+		id: host.id,
+		hostname: host.hostname,
+		forward_scheme: host.forward_scheme,
+		forward_host: host.forward_host,
+		forward_port: host.forward_port,
+		path_prefix: host.path_prefix,
+		no_tls_verify: Boolean(parseTls(host.tls_options).no_tls_verify),
+		forwarded_headers: adv.forwarded_headers,
+		http_host_header: adv.http_host_header,
+		...storedCert(host.meta),
+	};
+}
+
+/**
+ * Corrects config files written by older versions, once at startup:
+ *  - a host that is switched off but was never taken out of nginx,
+ *  - a host that publishes CloudGate itself without the client-address fix.
+ * Everything else is left exactly as it is.
+ */
+export async function repairLocalNginxHosts(): Promise<void> {
+	const hosts = await getDb()<HostRow>('proxy_hosts').where({ mode: 'local_nginx' });
+	for (const host of hosts) {
+		const file = dataPath('nginx', 'hosts', `${host.id}.conf`);
+		if (!existsSync(file)) continue;
+		try {
+			if (!host.enabled) {
+				await removeHostConfig(host.id);
+				log.info({ id: host.id, hostname: host.hostname }, 'Removed the config of a disabled host');
+				continue;
+			}
+			if (!pointsAtCloudGate(host)) continue;
+			const current = await readFile(file, 'utf8');
+			if (current.includes('CF-Connecting-IP $remote_addr')) continue;
+			const next = toRenderHost(host);
+			// Whether the host has HTTPS is not this function's business.
+			if (!current.includes('ssl_certificate ')) {
+				next.cert_path = undefined;
+				next.cert_key_path = undefined;
+			}
+			await writeHostConfig(next);
+		} catch (err) {
+			// nginx may not be up yet; it reads the file when it starts.
+			log.warn({ err: (err as Error).message, id: host.id }, 'Repairing a host config failed');
+		}
+	}
+}
+
 async function deployLocalNginx(hostId: number, host: HostRow): Promise<void> {
 	const knex = getDb();
-	const tls = parseTls(host.tls_options);
-	const adv = parseAdvanced(host.advanced_options);
 	try {
-		await writeHostConfig({
-			id: host.id,
-			hostname: host.hostname,
-			forward_scheme: host.forward_scheme,
-			forward_host: host.forward_host,
-			forward_port: host.forward_port,
-			path_prefix: host.path_prefix,
-			no_tls_verify: Boolean(tls.no_tls_verify),
-			forwarded_headers: adv.forwarded_headers,
-			http_host_header: adv.http_host_header,
-		});
+		await writeHostConfig(toRenderHost(host));
 		await knex('proxy_hosts')
 			.where({ id: hostId })
 			.update({ last_deployed_at: new Date().toISOString(), last_error: null });
@@ -304,7 +386,11 @@ async function deployLocalNginx(hostId: number, host: HostRow): Promise<void> {
 
 async function verifyDnsAndProbe(hostId: number, host: HostRow, expectedCnameTarget: string): Promise<void> {
 	const knex = getDb();
-	const dnsResult = await verifyDns(host.hostname, expectedCnameTarget, { attempts: 6, intervalMs: 2000 });
+	const dnsResult = await verifyDns(host.hostname, expectedCnameTarget, {
+		attempts: 6,
+		intervalMs: 2000,
+		lookupRecords: zoneRecordLookup(host.cf_zone_id, host.hostname),
+	});
 	log.info({ hostId, hostname: host.hostname, dns: dnsResult.kind }, 'DNS verification done');
 
 	if (dnsResult.kind !== 'ok') {
@@ -343,7 +429,7 @@ async function verifyDnsAndProbe(hostId: number, host: HostRow, expectedCnameTar
  */
 async function setMetaWarning(hostId: number, warning: string | null): Promise<void> {
 	const knex = getDb();
-	const row = await knex<{ meta: string | null }>('proxy_hosts').where({ id: hostId }).select('meta').first();
+	const row = await knex<{ meta: string | null }>('proxy_hosts').where('id', hostId).select('meta').first();
 	let meta: Record<string, unknown> = {};
 	try {
 		meta = JSON.parse(row?.meta || '{}');
@@ -369,9 +455,9 @@ function formatDnsWarning(
 ): string {
 	switch (result.kind) {
 		case 'nxdomain':
-			return `⚠ DNS: Cloudflare's resolver (1.1.1.1) returned NXDOMAIN for ${hostname}. The CNAME was NOT created — check the host's status and re-deploy.`;
+			return `⚠ DNS: Cloudflare's resolver (1.1.1.1) returned NXDOMAIN for ${hostname}. The record was NOT created — check the host's status and re-deploy.`;
 		case 'no_record':
-			return `ℹ DNS: 1.1.1.1 didn't see a CNAME for ${hostname} during the 12s post-deploy check. This is usually a stale negative cache on the resolver, not a real failure — if your hostname loads in the browser, you can ignore this. Click "Verify DNS" to re-check.`;
+			return `ℹ DNS: 1.1.1.1 didn't see a DNS record for ${hostname} during the 12s post-deploy check. This is usually a stale negative cache on the resolver, not a real failure — if your hostname loads in the browser, you can ignore this. Click "Verify DNS" to re-check.`;
 		case 'wrong_target':
 			return `⚠ DNS: ${hostname} resolves to "${result.got}" but should point to "${expectedSuffix}". Another DNS record (probably from before) is taking precedence — delete it in your Cloudflare dashboard.`;
 		case 'timeout':

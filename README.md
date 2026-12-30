@@ -2,7 +2,11 @@
 
 > **Self-hosted WebUI for Cloudflare Tunnels and playit.gg.** Host services from behind CGNAT without port forwarding — Immich, Nextcloud, Jellyfin, Proxmox, Home Assistant, you name it.
 
-**Status:** stable · [Latest release](https://github.com/Elias02345/CloudGate/releases/latest).
+![CloudGate demo preview: from Publish to Live](packaging/assets/screenshots/cloudgate-demo-preview.gif)
+
+[Watch the full demo with sound (50 seconds)](https://github.com/Elias02345/CloudGate/pull/130#issuecomment-7657033372)
+
+**Status:** stable — current release v0.11.0.
 
 ![CloudGate hosts overview](packaging/assets/screenshots/2-hosts.png)
 
@@ -92,6 +96,7 @@ App-store installs leave updates to the platform (`CLOUDGATE_DISABLE_UPDATES=tru
 | Category | Capability |
 |---|---|
 | **Install** | One-liner installer for Ubuntu/LXC · Plain `docker run` · Multi-arch GHCR images · [TrueNAS Community app](https://apps.truenas.com/catalog/cloudgate_community/) |
+| **AI agents** | Built-in [MCP server](docs/MCP.md) for monitoring and management (Hermes Agent and other clients) · read/admin API keys |
 | **Bootstrap** | Auto-generated encryption key, JWT secret, admin password — zero env vars required |
 | **Cloudflare** | API-token auth · multi-account · automatic zone sync · token revocation cleanup |
 | **Tunnels** | Create, restart, delete · live status · log tail · auto-revive on container restart · SIGHUP reload |
@@ -145,6 +150,7 @@ App-store installs leave updates to the platform (`CLOUDGATE_DISABLE_UPDATES=tru
 - [`docs/HOME-ASSISTANT.md`](docs/HOME-ASSISTANT.md) — fixing Home Assistant's "400: Bad Request" behind a tunnel
 - [`docs/STORE_PUBLISHING.md`](docs/STORE_PUBLISHING.md) — how CloudGate reaches homelab app stores
 - [`docs/AGENT.md`](docs/AGENT.md) — API keys and REST recipes for scripting/AI-agent use
+- [`docs/MCP.md`](docs/MCP.md) — built-in MCP server: connect Hermes Agent and other AI agents for monitoring and management
 
 ---
 

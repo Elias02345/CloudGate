@@ -4,6 +4,7 @@ import {
 	Anchor,
 	Badge,
 	Box,
+	Button,
 	Card,
 	Group,
 	Paper,
@@ -13,7 +14,6 @@ import {
 	Text,
 	Title,
 } from '@mantine/core';
-import { Button } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { notifications } from '@mantine/notifications';
 import {

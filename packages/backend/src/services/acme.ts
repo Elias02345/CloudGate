@@ -18,6 +18,7 @@
  * Auto-renewal: cron checks every 24h, renews any cert with <30 days left.
  */
 
+import { X509Certificate } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import * as acme from 'acme-client';
@@ -26,6 +27,7 @@ import { getDb } from '../db/db.js';
 import { childLogger } from '../logger.js';
 import { decryptCredentials } from './cf-account.js';
 import { clientFor } from './cloudflare-client.js';
+import { nginxReload } from './nginx-config.js';
 
 const log = childLogger('acme');
 
@@ -54,19 +56,32 @@ interface ZoneContext {
 	apiToken: string;
 }
 
-async function findZoneForHostname(hostname: string): Promise<ZoneContext | null> {
+/**
+ * Find the zone (and its account's API token) that owns `hostname`. With a
+ * `userId`, only zones of that user's Cloudflare accounts are considered, so
+ * one user's issuance can never borrow another user's API token. The renewal
+ * cron has no caller to scope to (local_nginx hosts carry no owner) and
+ * renews certificates that were already issued, so it searches all zones.
+ */
+async function findZoneForHostname(hostname: string, userId?: number | null): Promise<ZoneContext | null> {
 	const knex = getDb();
-	// Pick zone where name is a suffix of hostname
-	const zones = await knex<{
+	let q = knex<{
 		id: number;
 		zone_id: string;
 		name: string;
 		cloudflare_account_id: number;
-	}>('cf_zones').select('id', 'zone_id', 'name', 'cloudflare_account_id');
-	const match = zones.find((z) => hostname === z.name || hostname.endsWith(`.${z.name}`));
+	}>('cf_zones')
+		.join('cloudflare_accounts', 'cloudflare_accounts.id', 'cf_zones.cloudflare_account_id')
+		.select('cf_zones.id', 'cf_zones.zone_id', 'cf_zones.name', 'cf_zones.cloudflare_account_id');
+	if (userId != null) q = q.where('cloudflare_accounts.user_id', userId);
+	const zones = await q;
+	// Longest matching suffix wins (sub.example.com before example.com).
+	const match = zones
+		.filter((z) => hostname === z.name || hostname.endsWith(`.${z.name}`))
+		.sort((a, b) => b.name.length - a.name.length)[0];
 	if (!match) return null;
 	const account = await knex<{ encrypted_credentials: Buffer | string }>('cloudflare_accounts')
-		.where({ id: match.cloudflare_account_id })
+		.where('id', match.cloudflare_account_id)
 		.first();
 	if (!account) return null;
 	const creds = decryptCredentials(account);
@@ -151,7 +166,7 @@ function pruneIssueAttempts(now: number): void {
 
 export async function acquireCert(
 	hostname: string,
-	options: { staging?: boolean; email?: string } = {}
+	options: { staging?: boolean; email?: string; userId?: number | null } = {}
 ): Promise<CertResult> {
 	// Staging has its own, far looser quota — no reason to throttle it.
 	if (!options.staging) {
@@ -169,7 +184,7 @@ export async function acquireCert(
 		lastIssueAttempt.set(hostname, now);
 	}
 
-	const zone = await findZoneForHostname(hostname);
+	const zone = await findZoneForHostname(hostname, options.userId);
 	if (!zone) {
 		throw new Error(
 			`No Cloudflare zone found in CloudGate that owns ${hostname}. Add the zone via Cloudflare → Sync Zones first.`
@@ -225,10 +240,11 @@ export async function acquireCert(
 	return { cert_path: certPath, key_path: keyPath, expires_at: expiresAt };
 }
 
-function parseCertExpiry(pem: string): string | null {
-	// Use Node's X509Certificate (built-in since Node 18)
+export function parseCertExpiry(pem: string): string | null {
+	// A top-level import: this is an ES module, where `require` does not exist
+	// — the old inline require() always threw, so every stored expiry was a
+	// guessed "issued + 90 days".
 	try {
-		const { X509Certificate } = require('node:crypto') as typeof import('node:crypto');
 		const c = new X509Certificate(pem);
 		return new Date(c.validTo).toISOString();
 	} catch {
@@ -248,7 +264,7 @@ let renewalTimer: NodeJS.Timeout | null = null;
 async function checkAllCerts(): Promise<void> {
 	const knex = getDb();
 	const hosts = await knex<{ id: number; hostname: string; meta: string }>('proxy_hosts')
-		.where({ mode: 'local_nginx' })
+		.where('mode', 'local_nginx')
 		.select('id', 'hostname', 'meta');
 
 	for (const host of hosts) {
@@ -274,6 +290,8 @@ async function checkAllCerts(): Promise<void> {
 					meta: JSON.stringify(meta),
 					updated_at: new Date().toISOString(),
 				});
+			// nginx keeps serving the old certificate until it is told.
+			await nginxReload();
 		} catch (err) {
 			log.warn({ hostname: host.hostname, err: (err as Error).message }, 'Renewal failed');
 		}

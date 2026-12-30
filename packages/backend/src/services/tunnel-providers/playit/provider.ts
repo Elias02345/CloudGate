@@ -22,11 +22,11 @@ import { childLogger } from '../../../logger.js';
 import { decryptJson } from '../../crypto.js';
 import type { HostBinding, ProviderStatus, TunnelProvider } from '../types.js';
 import {
+	createPlayitClient,
 	type PlayitAllocation,
 	PlayitApiError,
 	type PlayitClient,
 	type PlayitTunnelType,
-	createPlayitClient,
 } from './client.js';
 import { PlayitProcess } from './process.js';
 

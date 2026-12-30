@@ -20,12 +20,16 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createWriteStream, existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { VERSION, dataPath, getConfig } from '../config.js';
+import { list as tarList } from 'tar';
+import { dataPath, getConfig, VERSION } from '../config.js';
 import { getDb } from '../db/db.js';
 import { childLogger } from '../logger.js';
+import { RELEASE_PUBLIC_KEY } from '../release-key.js';
 import { record } from './audit.js';
 import { publish } from './events.js';
 
@@ -232,6 +236,10 @@ function pickReleaseForChannel(
 }
 
 function compareVersions(a: string, b: string): number {
+	// Compares MAJOR.MINOR.PATCH only; a pre-release suffix is ignored, so
+	// 1.2.3-rc1 == 1.2.3. Releases are stable vX.Y.Z only (release.yml's tag
+	// regex and VERSION_RE enforce it) — if pre-releases ever ship, replace
+	// this with a full SemVer comparison (numeric pre-release identifiers).
 	// Strip leading "v" and any pre-release suffix for comparison
 	const norm = (s: string) =>
 		s
@@ -246,8 +254,15 @@ function compareVersions(a: string, b: string): number {
 	return score(aPat) - score(bPat);
 }
 
+/** True from the first download byte until the backend is replaced or the install failed. */
+function installInFlight(): boolean {
+	return state.state === 'downloading' || state.state === 'verifying' || state.state === 'installing';
+}
+
 export async function triggerCheck(): Promise<void> {
 	const cfg = getConfig();
+	// A check rewrites `state`, which is what the UI follows an install by.
+	if (installInFlight()) return;
 	if (cfg.CLOUDGATE_DISABLE_UPDATES) {
 		log.debug('Updates disabled via ENV — skipping check');
 		return;
@@ -376,38 +391,89 @@ async function sha256Of(path: string): Promise<string> {
 	return createHash('sha256').update(buf).digest('hex');
 }
 
+/** Where the image ships the release signing key (docker/keys/ → /app/keys/). */
+export const RELEASE_PUBKEY_PATH = '/app/keys/release.pub';
+
+/**
+ * Signature enforcement is on whenever a release public key is known: the one
+ * embedded in this backend (release-key.ts — arrives with a self-update too)
+ * or the one the image ships. From then on an unsigned or wrongly signed
+ * archive is a hard failure, exactly like a missing SHA256.
+ */
+export function signatureRequired(
+	embeddedKey: string = RELEASE_PUBLIC_KEY,
+	pubKeyPath = RELEASE_PUBKEY_PATH
+): boolean {
+	return embeddedKey.includes('BEGIN PGP PUBLIC KEY BLOCK') || existsSync(pubKeyPath);
+}
+
+function runGpg(args: string[]): Promise<{ code: number | null; stderr: string; error?: string }> {
+	return new Promise((resolve) => {
+		const p = spawn('gpg', args);
+		let stderr = '';
+		p.stderr.on('data', (c) => {
+			stderr += c.toString();
+		});
+		p.on('error', (err) => resolve({ code: null, stderr, error: err.message }));
+		p.on('close', (code) => resolve({ code, stderr }));
+	});
+}
+
 async function verifyGpgSignature(
 	archivePath: string,
 	sigPath: string
 ): Promise<{ verified: boolean; reason?: string }> {
-	const pubKey = '/app/keys/release.pub';
-	if (!existsSync(pubKey)) return { verified: false, reason: 'no public key baked in image' };
 	if (!existsSync(sigPath)) return { verified: false, reason: 'no signature file in release' };
 
-	return new Promise((resolve) => {
-		const args = ['--no-default-keyring', '--keyring', '/tmp/cloudgate-keyring.gpg', '--import', pubKey];
-		const imp = spawn('gpg', args);
-		imp.on('close', () => {
-			const verify = spawn('gpg', [
-				'--no-default-keyring',
-				'--keyring',
-				'/tmp/cloudgate-keyring.gpg',
-				'--verify',
-				sigPath,
-				archivePath,
-			]);
-			let stderr = '';
-			verify.stderr.on('data', (c) => {
-				stderr += c.toString();
-			});
-			verify.on('close', (code) => {
-				if (code === 0) resolve({ verified: true });
-				else resolve({ verified: false, reason: stderr.trim() || `gpg exit ${code}` });
-			});
-			verify.on('error', (err) => resolve({ verified: false, reason: err.message }));
-		});
-		imp.on('error', (err) => resolve({ verified: false, reason: err.message }));
+	// A private, freshly made keyring + GNUPGHOME per verification (0700) —
+	// not a fixed path in world-writable /tmp that something else could
+	// pre-create or swap.
+	const home = await mkdtemp(join(tmpdir(), 'cloudgate-gpg-'));
+	try {
+		await chmod(home, 0o700);
+		const keyring = join(home, 'release.gpg');
+		const base = ['--homedir', home, '--batch', '--no-default-keyring', '--keyring', keyring];
+		// The embedded key is authoritative; the image copy is only a fallback
+		// for a backend built without one.
+		let keyFile = RELEASE_PUBKEY_PATH;
+		if (RELEASE_PUBLIC_KEY.includes('BEGIN PGP PUBLIC KEY BLOCK')) {
+			keyFile = join(home, 'release.pub');
+			await writeFile(keyFile, RELEASE_PUBLIC_KEY, { mode: 0o600 });
+		} else if (!existsSync(keyFile)) {
+			return { verified: false, reason: 'no release public key available' };
+		}
+		const imp = await runGpg([...base, '--import', keyFile]);
+		if (imp.code !== 0) {
+			return {
+				verified: false,
+				reason: `importing the release key failed: ${imp.error ?? imp.stderr.trim()}`,
+			};
+		}
+		const verify = await runGpg([...base, '--verify', sigPath, archivePath]);
+		if (verify.code === 0) return { verified: true };
+		return { verified: false, reason: verify.error ?? (verify.stderr.trim() || `gpg exit ${verify.code}`) };
+	} finally {
+		await rm(home, { recursive: true, force: true }).catch(() => null);
+	}
+}
+
+/**
+ * The version a release archive says it is. The signature covers the archive's
+ * content but not its file name, so without this check a genuine older release
+ * could be served under a newer version number — a downgrade to known holes.
+ */
+export async function archiveVersion(archivePath: string): Promise<string | null> {
+	let version: string | null = null;
+	await tarList({
+		file: archivePath,
+		strict: true,
+		onEntry: async (entry) => {
+			if (entry.path !== 'cloudgate/.version') return;
+			if (version !== null) throw new Error('archive contains more than one version file');
+			version = (await entry.text()).trim();
+		},
 	});
+	return version;
 }
 
 export async function triggerInstall(targetVersion: string): Promise<void> {
@@ -415,6 +481,10 @@ export async function triggerInstall(targetVersion: string): Promise<void> {
 	// touches any path or URL, even though the route already checked it.
 	if (!VERSION_RE.test(targetVersion)) {
 		throw new Error(`Invalid target version: ${targetVersion}`);
+	}
+
+	if (compareVersions(targetVersion, VERSION) < 0) {
+		throw new Error(`Refusing to downgrade from ${VERSION} to ${targetVersion}`);
 	}
 
 	const cfg = getConfig();
@@ -428,6 +498,9 @@ export async function triggerInstall(targetVersion: string): Promise<void> {
 		);
 	}
 
+	// Before touching `state`: it belongs to the install that holds the lock.
+	if (!(await acquireLock())) throw new Error('Another update is already in progress');
+
 	// Reset + announce we're starting
 	setStateField('started_at', new Date().toISOString());
 	setStateField('target_version', targetVersion);
@@ -435,21 +508,16 @@ export async function triggerInstall(targetVersion: string): Promise<void> {
 	setStateField('state', 'downloading');
 	setStep('acquire_lock', 1);
 
-	if (!(await acquireLock())) {
-		setStateField('state', 'failed');
-		setStep('failed', 0);
-		throw new Error('Another update is already in progress');
-	}
-
 	const stagingDir = dataPath(STAGING_DIR_NAME);
-	await mkdir(stagingDir, { recursive: true });
 
 	const baseUrl = `https://github.com/${cfg.CLOUDGATE_UPDATE_REPO}/releases/download/${targetVersion}`;
 	const archive = `${stagingDir}/cloudgate-${targetVersion}.tar.gz`;
 	const sha = `${archive}.sha256`;
-	const sig = `${archive}.sig`;
+	const sig = `${archive}.asc`;
 
 	try {
+		await mkdir(stagingDir, { recursive: true });
+
 		// ---- Download (heavy step) ----
 		setStateField('state', 'downloading');
 		setStateField('download_bytes', 0);
@@ -489,29 +557,27 @@ export async function triggerInstall(targetVersion: string): Promise<void> {
 		}
 		setStep('download_sha', 1);
 
-		// GPG signature is OPTIONAL for now: today's releases aren't signed
-		// (.github/workflows/release.yml only signs when GPG_PRIVATE_KEY is
-		// set, and it isn't — v0.3.1 ships only .tar.gz + .tar.gz.sha256).
-		// Requiring it here would brick updates for every existing install.
-		// Keep going if the sidecar 404s; verify it below only if present.
-		//
-		// ponytail: signature enforcement is the intended end state, not yet
-		// reachable. Two prerequisites first: (1) GPG_PRIVATE_KEY /
-		// GPG_PASSPHRASE repo secrets configured so releases are actually
-		// signed, and (2) the release public key shipped in the image at
-		// /app/keys/release.pub (docker/keys/ currently holds only .gitkeep).
-		// Once both are true, flip this to mandatory the same way SHA256 is
-		// mandatory above.
+		// GPG signature: MANDATORY whenever a release public key is known —
+		// embedded in this backend (release-key.ts, from v0.10.2) or shipped in
+		// the image. Releases are signed in CI with GPG_PRIVATE_KEY.
+		const mustVerify = signatureRequired();
 		setStep('download_sig', 0);
 		try {
-			await downloadFile(`${baseUrl}/cloudgate-${targetVersion}.tar.gz.sig`, sig, cfg.CLOUDGATE_GITHUB_TOKEN);
-		} catch {
+			// .asc, never .sig: updaters ≤ 0.10.1 fetch a .sig and abort on it
+			// (no key in their image), so releases publish the signature as .asc.
+			await downloadFile(`${baseUrl}/cloudgate-${targetVersion}.tar.gz.asc`, sig, cfg.CLOUDGATE_GITHUB_TOKEN);
+		} catch (err) {
+			if (mustVerify) {
+				throw new Error(
+					`Release signature missing — this image requires signed updates, aborting install: ${(err as Error).message}`
+				);
+			}
 			log.warn(
 				{ targetVersion },
 				'No GPG signature in release — proceeding with SHA256-only verification. ' +
 					'This confirms the archive matches what was published, but NOT who published it — ' +
 					'an attacker who compromises the release pipeline or GitHub release assets could still ' +
-					'publish a matching checksum. Signature verification is not yet enforced (see comment above).'
+					'publish a matching checksum. Signature verification is enforced once the image ships /app/keys/release.pub.'
 			);
 		}
 		setStep('download_sig', 1);
@@ -531,15 +597,24 @@ export async function triggerInstall(targetVersion: string): Promise<void> {
 		log.info('SHA256 verified');
 		setStep('verify_sha', 1);
 
-		// GPG stays best-effort: verify only if a signature was actually
-		// downloaded above. See the "intended end state" comment above.
+		// Verify whenever a signature was downloaded; with a shipped key it is
+		// required (enforced above), and any failure aborts.
 		setStep('verify_gpg', 0);
+		if (mustVerify && !existsSync(sig)) {
+			throw new Error('Release signature missing after download — aborting install');
+		}
 		if (existsSync(sig)) {
 			const gpg = await verifyGpgSignature(archive, sig);
 			if (!gpg.verified) {
 				throw new Error(`GPG verification failed: ${gpg.reason ?? 'unknown'}`);
 			}
 			log.info('GPG signature verified');
+		}
+		const packed = await archiveVersion(archive);
+		if (packed !== targetVersion.replace(/^v/, '')) {
+			throw new Error(
+				`Archive contains version ${packed ?? '(none)'}, expected ${targetVersion} — aborting install`
+			);
 		}
 		setStep('verify_gpg', 1);
 
@@ -557,6 +632,16 @@ export async function triggerInstall(targetVersion: string): Promise<void> {
 			detached: true,
 		});
 		child.unref();
+		// Once the script stops this backend, nobody is left to listen. Still
+		// being here when it exits with an error means it gave up before that
+		// (disk full, bad archive) — without this the UI waits forever.
+		child.on('error', (err) => void failInstall(targetVersion, err.message));
+		child.on('exit', (code) => {
+			if (code === 0) return;
+			void readLastUpdateMarker().then((marker) =>
+				failInstall(targetVersion, marker?.reason || `apply-update.sh exited with code ${code}`)
+			);
+		});
 		setStep('spawn_apply', 1);
 		setStep('apply_running', 0);
 
@@ -564,15 +649,19 @@ export async function triggerInstall(targetVersion: string): Promise<void> {
 		// We don't await — the apply script restarts the backend mid-stream.
 		// Frontend will detect disconnect and switch to /api/health polling.
 	} catch (err) {
-		setStateField('state', 'failed');
-		setStateField('last_error', (err as Error).message);
-		setStep('failed', 0);
-		publish('update.failed', { version: targetVersion, error: (err as Error).message });
-		log.error({ err: (err as Error).message }, 'Update install failed');
-		await releaseLock();
-		resetProgress();
+		await failInstall(targetVersion, (err as Error).message);
 		throw err;
 	}
+}
+
+async function failInstall(version: string, message: string): Promise<void> {
+	setStateField('state', 'failed');
+	setStateField('last_error', message);
+	setStep('failed', 0);
+	publish('update.failed', { version, error: message });
+	log.error({ err: message }, 'Update install failed');
+	await releaseLock();
+	resetProgress();
 }
 
 // ---------------------------------------------------------------------------
@@ -588,15 +677,53 @@ export async function readUpdateLog(maxLines = 200): Promise<{ lines: string[]; 
 	const path = dataPath('logs', 'update-history.log');
 	if (!existsSync(path)) return { lines: [], byte_offset: 0 };
 	try {
-		const raw = await readFile(path, 'utf8');
+		// Read only the tail: the log is append-only and never rotated, so
+		// reading it whole on every request grows without bound.
+		const TAIL_BYTES = 256 * 1024;
+		const fh = await open(path, 'r');
+		let raw: string;
+		let size: number;
+		try {
+			size = (await fh.stat()).size;
+			const start = Math.max(0, size - TAIL_BYTES);
+			const buf = Buffer.alloc(size - start);
+			await fh.read(buf, 0, buf.length, start);
+			raw = buf.toString('utf8');
+			// Started mid-file: drop the partial first line.
+			if (start > 0) raw = raw.slice(raw.indexOf('\n') + 1);
+		} finally {
+			await fh.close();
+		}
 		const all = raw.split('\n');
 		// Drop the trailing empty line that comes from a final \n
 		while (all.length > 0 && all[all.length - 1] === '') all.pop();
 		const tail = all.slice(-Math.max(0, maxLines));
-		return { lines: tail, byte_offset: Buffer.byteLength(raw, 'utf8') };
+		return { lines: tail, byte_offset: size };
 	} catch (err) {
 		log.warn({ err: (err as Error).message }, 'readUpdateLog failed');
 		return { lines: [], byte_offset: 0 };
+	}
+}
+
+export interface UpdateMarker {
+	from: string;
+	to: string;
+	outcome: 'succeeded' | 'failed' | 'rolled_back';
+	reason: string;
+	started_at: string;
+}
+
+/**
+ * apply-update.sh up to 0.10.2 put raw command output into the JSON, so a
+ * reason with a backslash or tab made the whole marker unreadable. Those
+ * scripts live in the image and outlast self-updates, hence the second try.
+ */
+export function parseUpdateMarker(raw: string): UpdateMarker {
+	try {
+		return JSON.parse(raw);
+	} catch {
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what breaks the JSON
+		return JSON.parse(raw.replace(/\\/g, '\\\\').replace(/[\u0000-\u001f]+/g, ' '));
 	}
 }
 
@@ -604,7 +731,7 @@ export async function readUpdateLog(maxLines = 200): Promise<{ lines: string[]; 
  * Read the newest .last-update-*.json marker so the SPA can determine
  * whether the most recent install succeeded / rolled back.
  */
-export async function readLastUpdateMarker(): Promise<unknown | null> {
+export async function readLastUpdateMarker(): Promise<UpdateMarker | null> {
 	const updatesDir = dataPath('updates');
 	if (!existsSync(updatesDir)) return null;
 	try {
@@ -618,7 +745,7 @@ export async function readLastUpdateMarker(): Promise<unknown | null> {
 		const first = markers[0];
 		if (!first) return null;
 		const raw = await readFile(`${updatesDir}/${first}`, 'utf8');
-		return JSON.parse(raw);
+		return parseUpdateMarker(raw);
 	} catch (err) {
 		log.warn({ err: (err as Error).message }, 'readLastUpdateMarker failed');
 		return null;

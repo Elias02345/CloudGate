@@ -143,7 +143,7 @@ export function buildSystemPrompt(args: {
 		'2. Before any destructive write (delete_host, etc.), describe what will happen and ask the user to confirm — even in autonomous mode.',
 		'3. Use Markdown for output. Tables for listings, code blocks for commands.',
 		"4. If the user asks something requiring write tools but autonomy is \"off\" (it isn't — you're running, so it's suggest_only or autonomous), say so.",
-		'5. When suggest_only mode wraps your tool call in a confirmation, the response will say `requires_user_confirmation: true`. Tell the user to click Run to proceed.',
+		'5. When a tool call is wrapped in a confirmation (always for delete_host, and for every write in suggest_only mode), the response will say `requires_user_confirmation: true`. Tell the user to click Run to proceed.',
 	].join('\n');
 	if (args.override?.trim()) {
 		return `${base}\n\n--- User-supplied addendum ---\n${args.override.trim()}`;

@@ -10,19 +10,24 @@
 
 import compression from 'compression';
 import cors from 'cors';
-import express, { type ErrorRequestHandler, type RequestHandler } from 'express';
+import express, { type RequestHandler } from 'express';
 import helmet from 'helmet';
 // pino-http exports a CJS function; the TS namespace-as-default makes it look non-callable.
 // biome-ignore lint/suspicious/noExplicitAny: CJS/ESM interop with pino-http
 import pinoHttpDefault from 'pino-http';
+
 // biome-ignore lint/suspicious/noExplicitAny: see above
 const pinoHttp: (opts?: any) => RequestHandler = pinoHttpDefault as any;
+
 import { runBootstrap } from './bootstrap.js';
-import { VERSION, getConfig } from './config.js';
+import { getConfig, VERSION } from './config.js';
 import { closeDb } from './db/db.js';
 import { childLogger, installFatalHandlers, logger } from './logger.js';
 import { looksLikeApiKey, tryApiKey } from './middleware/api-key.js';
+import { errorHandler } from './middleware/error-handler.js';
+import { INTERNAL_HEADER } from './middleware/internal-call.js';
 import { apiKeyLimiter, globalLimiter } from './middleware/rate-limit.js';
+import { readScopeGuard } from './middleware/scope-guard.js';
 import { acmeRouter } from './routes/acme.js';
 import { adminRouter } from './routes/admin.js';
 import { aiRouter } from './routes/ai.js';
@@ -34,8 +39,9 @@ import { cloudflareRouter } from './routes/cloudflare.js';
 import { eventsRouter } from './routes/events.js';
 import { healthRouter } from './routes/health.js';
 import { hostAuthRouter } from './routes/host-auth.js';
-import { hostsBulkRouter } from './routes/hosts-bulk.js';
 import { hostsRouter } from './routes/hosts.js';
+import { hostsBulkRouter } from './routes/hosts-bulk.js';
+import { mcpRouter } from './routes/mcp.js';
 import { openapiRouter } from './routes/openapi.js';
 import { playitRouter } from './routes/playit.js';
 import { restoreRouter } from './routes/restore.js';
@@ -44,9 +50,12 @@ import { totpRouter } from './routes/totp.js';
 import { tunnelsRouter } from './routes/tunnels.js';
 import { updatesRouter } from './routes/updates.js';
 import { initRenewalCron } from './services/acme.js';
+import { initAuditRetention } from './services/audit.js';
 import { verifyKeyOrSeed } from './services/crypto.js';
+import { repairLocalNginxHosts } from './services/host-deploy.js';
 import { startHostGateway } from './services/host-gateway.js';
 import { checkImageDrift } from './services/image-drift.js';
+import { serialiseRequest } from './services/log-hygiene.js';
 import { init as initTunnelManager } from './services/tunnel-manager.js';
 import { init as initUpdater } from './services/updater.js';
 
@@ -145,10 +154,18 @@ async function main(): Promise<void> {
 				paths: [
 					'req.headers.authorization',
 					'req.headers.cookie',
+					`req.headers["${INTERNAL_HEADER}"]`,
 					'req.headers["x-cloudgate-passphrase"]',
 					'res.headers["set-cookie"]',
 				],
 				censor: '[redacted]',
+			},
+			serializers: {
+				// The SSE ticket rides ?ticket= (EventSource cannot set headers).
+				// It is a 60-second, audience-bound credential by design, but there
+				// is no reason to keep even that in an append-only log — nor any
+				// other credential a client puts in a query string.
+				req: serialiseRequest,
 			},
 		})
 	);
@@ -165,23 +182,7 @@ async function main(): Promise<void> {
 
 	app.use('/api', globalLimiter, apiKeyLimiter);
 
-	// Global write-scope guard: read-only API keys cannot perform non-GET ops.
-	// /api/backup is the one GET that must be blocked too — it streams
-	// /data/secrets (encryption + JWT keys) and every Cloudflare token, so a
-	// "read-only" key that could call it would in fact be a full-secrets key.
-	app.use('/api', (req, res, next) => {
-		const isReadOnlyMethod = req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS';
-		// Lowercased: Express matches mounts case-insensitively unless
-		// `case sensitive routing` is on, so `/api/Backup` reaches the backup
-		// router while a case-sensitive comparison here would wave it through.
-		const path = req.path.toLowerCase();
-		const isBackupEndpoint = path === '/backup' || path.startsWith('/backup/');
-		if (req.apiKey?.scope === 'read' && (!isReadOnlyMethod || isBackupEndpoint)) {
-			res.status(403).json({ error: 'API key has read-only scope', code: 'INSUFFICIENT_SCOPE' });
-			return;
-		}
-		next();
-	});
+	app.use('/api', readScopeGuard);
 
 	// Restore accepts a raw octet-stream (.cgbk file), so it must sit BEFORE
 	// express.json — but AFTER the limiter and scope guard above: it replaces
@@ -210,6 +211,7 @@ async function main(): Promise<void> {
 	app.use('/api/api-keys', apiKeysRouter);
 	app.use('/api/openapi.json', openapiRouter);
 	app.use('/api/ai', aiRouter);
+	app.use('/api/mcp', mcpRouter);
 
 	// Revive any tunnels marked as running before previous shutdown
 	void initTunnelManager().catch((err) =>
@@ -217,6 +219,10 @@ async function main(): Promise<void> {
 	);
 	void initUpdater().catch((err) => log.warn({ err: (err as Error).message }, 'Updater init failed'));
 	initRenewalCron();
+	void repairLocalNginxHosts().catch((err) =>
+		log.warn({ err: (err as Error).message }, 'Repairing host configs failed')
+	);
+	initAuditRetention();
 
 	app.get('/api', (_req, res) => {
 		res.json({
@@ -226,10 +232,6 @@ async function main(): Promise<void> {
 		});
 	});
 
-	const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
-		log.error({ err }, 'Unhandled error in request');
-		res.status(500).json({ error: 'Internal Server Error', code: 'INTERNAL' });
-	};
 	app.use(errorHandler);
 
 	const server = app.listen(cfg.PORT, cfg.BIND_ADDRESS, () => {

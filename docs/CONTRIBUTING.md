@@ -29,7 +29,7 @@ pnpm --filter @cloudgate/frontend dev
 pnpm docker:dev
 ```
 
-**Required tools:** Node 22+, pnpm 9+, Docker.
+**Required tools:** Node 22.14+ (26 recommended), pnpm 11, Docker.
 
 ## Branch strategy
 

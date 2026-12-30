@@ -273,7 +273,7 @@ export function EditHostModal({ host, opened, onClose }: EditHostModalProps) {
 							)}
 						</Group>
 					</Button>
-					<Collapse in={reassignOpen}>
+					<Collapse expanded={reassignOpen}>
 						<Stack gap="sm">
 							<Alert color="blue" variant="light">
 								<Text size="xs">
@@ -361,7 +361,7 @@ export function EditHostModal({ host, opened, onClose }: EditHostModalProps) {
 					>
 						{t('hosts.advanced_panel_title')}
 					</Button>
-					<Collapse in={advancedOpen}>
+					<Collapse expanded={advancedOpen}>
 						<Stack gap="sm">
 							<Alert color="blue" variant="light">
 								<Text size="xs">

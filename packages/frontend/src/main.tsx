@@ -1,4 +1,4 @@
-import { MantineProvider } from '@mantine/core';
+import { MantineProvider, v8CssVariablesResolver } from '@mantine/core';
 import { Notifications } from '@mantine/notifications';
 import '@mantine/core/styles.css';
 import '@mantine/notifications/styles.css';
@@ -30,8 +30,13 @@ createRoot(rootEl).render(
 	<StrictMode>
 		<ErrorBoundary>
 			<QueryClientProvider client={queryClient}>
-				<MantineProvider theme={theme} defaultColorScheme="dark">
-					<Notifications position="top-right" />
+				<MantineProvider
+					theme={theme}
+					defaultColorScheme="dark"
+					// Translucent `light` variants; Mantine 9 made them solid.
+					cssVariablesResolver={v8CssVariablesResolver}
+				>
+					<Notifications position="top-right" pauseResetOnHover="notification" />
 					<ConfirmProvider>
 						<BrowserRouter>
 							<App />

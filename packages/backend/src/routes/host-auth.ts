@@ -11,7 +11,6 @@
  */
 
 import { Router, type Router as RouterType } from 'express';
-import { authenticator } from 'otplib';
 import * as qrcode from 'qrcode';
 import { z } from 'zod';
 import { getDb } from '../db/db.js';
@@ -19,15 +18,16 @@ import { childLogger } from '../logger.js';
 import { requireAuth, requirePasswordSet } from '../middleware/auth.js';
 import { record } from '../services/audit.js';
 import {
+	getHostAuth,
 	HostAuthInputError,
 	type HostAuthRow,
-	getHostAuth,
 	removeHostAuth,
 	restoreHostAuth,
 	saveHostAuth,
 	summarise,
 } from '../services/host-auth.js';
 import { deployHost } from '../services/host-deploy.js';
+import { newTotpSecret, totpUri } from '../services/totp.js';
 import { ownsHost } from './hosts.js';
 
 const log = childLogger('routes:host-auth');
@@ -107,9 +107,9 @@ hostAuthRouter.get('/:id/auth', async (req, res) => {
 hostAuthRouter.post('/:id/auth/totp-setup', async (req, res) => {
 	const host = await loadEligibleHost(req, res);
 	if (!host) return;
-	const secret = authenticator.generateSecret();
+	const secret = newTotpSecret();
 	const label = (await getHostAuth(host.id))?.username ?? host.hostname;
-	const otpauthUrl = authenticator.keyuri(label, host.hostname, secret);
+	const otpauthUrl = totpUri(label, host.hostname, secret);
 	res.json({ secret, otpauth_url: otpauthUrl, qr_code_data_url: await qrcode.toDataURL(otpauthUrl) });
 });
 

@@ -101,7 +101,7 @@ export async function checkHostPlacement(
 	}
 
 	if (input.cf_zone_id) {
-		const zone = await knex<{ name: string }>('cf_zones').where({ id: input.cf_zone_id }).first();
+		const zone = await knex<{ name: string }>('cf_zones').where('id', input.cf_zone_id).first();
 		if (!zone) {
 			return { error: 'Zone not found', code: 'BAD_REQUEST' };
 		}

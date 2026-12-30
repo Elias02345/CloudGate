@@ -14,8 +14,8 @@ import {
 	Text,
 	TextInput,
 	Title,
+	useMantineColorScheme,
 } from '@mantine/core';
-import { useMantineColorScheme } from '@mantine/core';
 import { useDisclosure } from '@mantine/hooks';
 import { notifications } from '@mantine/notifications';
 import {
@@ -65,7 +65,7 @@ export function SettingsPage() {
 		<Stack>
 			<Title order={2}>{t('settings.title')}</Title>
 
-			<ProfileCard />
+			{renderProfileCard()}
 
 			<HelpCard />
 
@@ -88,7 +88,7 @@ export function SettingsPage() {
 		</Stack>
 	);
 
-	function ProfileCard() {
+	function renderProfileCard() {
 		return (
 			<Card withBorder>
 				<Stack>

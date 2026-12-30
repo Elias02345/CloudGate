@@ -129,14 +129,27 @@ else
 fi
 
 echo "--- running upstream validator ($STORE) ---"
+# The validator is the UPSTREAM store's code (and, for Umbrel, its npm
+# dependencies with their install scripts). It must not get at the publish
+# token. Clearing its environment is not enough: as the same user it could read
+# this script's environment from /proc, or leave a git hook in the checkout for
+# the commit and push below. So it runs as another user, on a copy.
+SANDBOX="$(mktemp -d)"
+cp -a "$WORKDIR/upstream" "$SANDBOX/repo"
+sudo chown -R nobody "$SANDBOX"
+untrusted() {
+  sudo -u nobody env -i PATH="$PATH" HOME="$SANDBOX" CI=true \
+    sh -c 'cd "$HOME/repo" && exec "$@"' sh "$@"
+}
 case "$STORE" in
   umbrel)
-    npm ci --silent
-    npm run lint:apps -- cloudgate --check-images
+    untrusted npm ci --silent
+    untrusted npm run lint:apps -- cloudgate --check-images
     ;;
   zimaos)
-    python3 -c "import yaml" 2>/dev/null || pip install --quiet --disable-pip-version-check PyYAML
-    python3 .github/actions/validate-compose/scripts/validate_compose.py \
+    untrusted python3 -c "import yaml" 2>/dev/null \
+      || untrusted pip install --quiet --disable-pip-version-check PyYAML
+    untrusted python3 .github/actions/validate-compose/scripts/validate_compose.py \
       --app-path CloudGate --report-json out/validation-report.json
     ;;
 esac

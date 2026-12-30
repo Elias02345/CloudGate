@@ -47,7 +47,12 @@ function MetaChip({
 	position,
 	size,
 	maw,
-}: { meta: unknown; position: 'left' | 'bottom'; size: number; maw: number }) {
+}: {
+	meta: unknown;
+	position: 'left' | 'bottom';
+	size: number;
+	maw: number;
+}) {
 	const { t } = useTranslation();
 	return (
 		<Popover position={position} withArrow shadow="sm">

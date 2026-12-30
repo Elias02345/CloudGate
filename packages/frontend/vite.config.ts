@@ -19,8 +19,9 @@ export default defineConfig({
 	build: {
 		outDir: 'dist',
 		emptyOutDir: true,
-		sourcemap: true,
-		// esbuild >=0.28 cannot down-level destructuring for vite's default (safari14) target.
+		// No source maps in the shipped image: even without the sourceMappingURL
+		// comment, /assets/*.map would still be downloadable by name.
+		sourcemap: false,
 		target: 'es2022',
 	},
 });

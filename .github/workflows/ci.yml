@@ -15,20 +15,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
         with:
-          version: 9.15.0
           run_install: false
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version: 26
           cache: pnpm
 
       - name: Install dependencies
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --frozen-lockfile
 
       # Build first — pnpm -r runs in topological order, so shared/dist
       # exists before backend/frontend typecheck against it.
@@ -44,17 +43,27 @@ jobs:
       - name: Test
         run: pnpm -r run test
 
+      # Installations updated through the UI keep the Node 22 of the image they
+      # were first started from, so the backend must keep working there.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Backend tests on Node 22
+        working-directory: packages/backend
+        run: node node_modules/vitest/vitest.mjs run
+
   docker-build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: lint-typecheck-test
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build (no push)
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/Dockerfile
@@ -152,6 +161,63 @@ jobs:
             || fail "second POST /api/setup expected 409 SETUP_DONE, got ${setup_repeat_code}"
           echo "Second POST /api/setup correctly returned 409 SETUP_DONE"
 
+          echo "=== Restore uploads larger than nginx's 1 MB default reach the backend ==="
+          access_token="$(sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p' /tmp/setup-resp.json)"
+          [[ -n "${access_token}" ]] || fail "could not extract access_token from setup response"
+          head -c 2097152 /dev/urandom > /tmp/not-a-backup.cgbk
+          restore_code="$(curl -s -o /tmp/restore-resp.json -w '%{http_code}' -X POST "http://localhost:18080/api/restore" \
+            -H "Authorization: Bearer ${access_token}" \
+            -H 'Content-Type: application/octet-stream' \
+            -H 'X-Cloudgate-Passphrase: ci-smoke-restore-pass' \
+            --data-binary @/tmp/not-a-backup.cgbk)"
+          [[ "${restore_code}" == "400" ]] \
+            || fail "2 MB POST /api/restore expected 400 from the backend (bad magic), got ${restore_code} — nginx body limit? $(head -c 300 /tmp/restore-resp.json)"
+          grep -q 'CGBK_BAD_MAGIC' /tmp/restore-resp.json \
+            || fail "2 MB POST /api/restore did not reach the backend's format check: $(head -c 300 /tmp/restore-resp.json)"
+          echo "2 MB restore upload passed nginx and was rejected by the backend's format check"
+
+          echo "=== The unauthenticated first-run restore is gone ==="
+          firstrun_code="$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://localhost:18080/api/restore/first-run" \
+            -H 'Content-Type: application/octet-stream' -H 'X-Cloudgate-Passphrase: whatever-pass' --data-binary 'x')"
+          [[ "${firstrun_code}" == "404" ]] || fail "POST /api/restore/first-run expected 404, got ${firstrun_code}"
+          echo "POST /api/restore/first-run returns 404"
+
+          echo "=== Self-update: a good release is applied, a broken one is rolled back ==="
+          # Repacks the running /app as a release. $1=version $2=extra command
+          make_release() {
+            docker exec cg-test bash -c "
+              set -e; rm -rf /tmp/rel; mkdir -p /tmp/rel/cloudgate
+              cp -a /app/backend /app/frontend /app/recovery-ui /tmp/rel/cloudgate/
+              echo '$1' | tee /tmp/rel/cloudgate/.version > /tmp/rel/cloudgate/backend/.version
+              cd /tmp/rel/cloudgate; $2
+              tar -czf /tmp/cloudgate-v$1.tar.gz -C /tmp/rel cloudgate" || fail "could not build test release $1"
+          }
+          last_marker() { docker exec cg-test bash -c 'cat "$(ls -1 /data/updates/.last-update-*.json | tail -1)"'; }
+          running() { curl -fsS "http://localhost:18080/api/health" | jq -r .version; }
+          original="$(running)"
+
+          make_release 99.0.0 true
+          docker exec cg-test cp /tmp/cloudgate-v99.0.0.tar.gz /tmp/cloudgate-v99.5.0.tar.gz
+          docker exec cg-test /app/bin/apply-update.sh /tmp/cloudgate-v99.5.0.tar.gz v99.5.0 \
+            && fail "an archive with another version inside was installed"
+          [[ "$(running)" == "$original" ]] || fail "refused update still changed the running version"
+
+          sleep 1 # markers are named by the second
+          docker exec cg-test /app/bin/apply-update.sh /tmp/cloudgate-v99.0.0.tar.gz v99.0.0 \
+            || fail "self-update of a good release failed"
+          [[ "$(last_marker | jq -r .outcome)" == "succeeded" ]] || fail "marker after a good update: $(last_marker)"
+          [[ "$(running)" == "99.0.0" ]] || fail "backend reports $(running) after the update to 99.0.0"
+          docker logs cg-test 2>&1 | grep -q "did not stop within" && fail "backend did not stop for the swap"
+          echo "Update applied: $original -> 99.0.0"
+
+          make_release 99.1.0 "echo 'process.exit(1)' > backend/dist/index.js"
+          docker exec cg-test /app/bin/apply-update.sh /tmp/cloudgate-v99.1.0.tar.gz v99.1.0 \
+            && fail "a broken release was reported as installed"
+          [[ "$(last_marker | jq -r .outcome)" == "rolled_back" ]] || fail "marker after a broken update: $(last_marker)"
+          wait_for_status "http://localhost:18080/api/health" 200 "health after rollback"
+          [[ "$(running)" == "99.0.0" ]] || fail "rollback left version $(running)"
+          echo "Broken release rolled back"
+
           echo "=== Replacement persistence: sacred /data secrets survive a container swap ==="
           jwt_before="$(docker exec cg-test sha256sum /data/secrets/jwt.key 2>/dev/null | awk '{print $1}')"
           enc_before="$(docker exec cg-test sha256sum /data/secrets/encryption.key 2>/dev/null | awk '{print $1}')"
@@ -184,8 +250,21 @@ jobs:
           docker run -d --name cg-recovery -p 18080:8080 -p 18081:80 \
             -e CLOUDGATE_RECOVERY_MODE=true -v cg-smoke-recovery:/data cloudgate:ci >/dev/null
 
-          wait_for_status "http://localhost:18080/api/status" 200 "recovery /api/status on :8080"
-          echo "Recovery UI reachable on :8080"
+          # Without the startup token every recovery API call is refused…
+          wait_for_status "http://localhost:18080/api/status" 401 "recovery /api/status on :8080 without token"
+          echo "Recovery UI reachable on :8080 and refuses calls without the token"
+
+          # …and with the token from the container log it answers.
+          recovery_token="$(docker logs cg-recovery 2>&1 | sed -n 's/.*\[recovery-ui\] Recovery token: \([0-9a-f]*\).*/\1/p' | tail -1)"
+          [[ -n "${recovery_token}" ]] || fail "recovery token not found in the container log"
+          token_code="$(curl -s -o /dev/null -w '%{http_code}' -H "X-Cloudgate-Recovery-Token: ${recovery_token}" "http://localhost:18080/api/status")"
+          [[ "${token_code}" == "200" ]] || fail "recovery /api/status with token expected 200, got ${token_code}"
+          echo "Recovery UI answers with the token from docker logs"
+
+          # Tunnel-forwarded requests (CF-Connecting-IP) never reach the recovery UI.
+          cf_code="$(curl -s -o /dev/null -w '%{http_code}' -H 'CF-Connecting-IP: 203.0.113.5' -H "X-Cloudgate-Recovery-Token: ${recovery_token}" "http://localhost:18080/api/status")"
+          [[ "${cf_code}" == "403" ]] || fail "recovery request carrying CF-Connecting-IP expected 403, got ${cf_code}"
+          echo "Tunnel-forwarded requests are refused in recovery mode"
 
           docker rm -f cg-recovery >/dev/null
 

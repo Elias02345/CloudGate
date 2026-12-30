@@ -15,8 +15,8 @@
 import {
 	CreateProxyHostRequestSchema,
 	HostAdvancedOptionsSchema,
-	PathPrefixRegex,
 	isValidForwardHost,
+	PathPrefixRegex,
 } from '@cloudgate/shared';
 import { Router, type Router as RouterType } from 'express';
 import { z } from 'zod';
@@ -26,7 +26,7 @@ import { audit } from '../middleware/audit.js';
 import { requireAuth, requirePasswordSet } from '../middleware/auth.js';
 import { verifyDns } from '../services/dns-verify.js';
 import { publish } from '../services/events.js';
-import { deployHost, undeployHost } from '../services/host-deploy.js';
+import { deployHost, undeployHost, zoneRecordLookup } from '../services/host-deploy.js';
 import { checkHostPlacement } from '../services/host-placement.js';
 import { probeUpstream } from '../services/upstream-probe.js';
 
@@ -270,7 +270,7 @@ const UpdateHostSchema = z.object({
 		})
 		.optional(),
 	advanced_options: HostAdvancedOptionsSchema.optional(),
-	headers: z.record(z.string()).optional(),
+	headers: z.record(z.string(), z.string()).optional(),
 });
 
 hostsRouter.put(
@@ -350,7 +350,7 @@ hostsRouter.put(
 			// the zone's name. Zone-hostname mismatch is the most common
 			// foot-shoot here.
 			if (input.cf_zone_id !== undefined && input.cf_zone_id !== null) {
-				const zone = await knex<{ name: string }>('cf_zones').where({ id: input.cf_zone_id }).first();
+				const zone = await knex<{ name: string }>('cf_zones').where('id', input.cf_zone_id).first();
 				if (!zone) {
 					res.status(400).json({ error: 'Target zone not found', code: 'BAD_REQUEST' });
 					return;
@@ -465,14 +465,14 @@ hostsRouter.post('/:id/toggle', requireAuth, requirePasswordSet, async (req, res
 	const newVal = row.enabled ? 0 : 1;
 	await knex('proxy_hosts').where({ id }).update({ enabled: newVal, updated_at: new Date().toISOString() });
 
-	// Re-deploy / undeploy
+	// Re-deploy / undeploy. Undeploying is awaited: "off" must not be reported
+	// while the service is still published.
 	if (newVal === 1) {
 		void deployHost(id).catch((err) =>
 			log.warn({ err: (err as Error).message, host_id: id }, 'Re-enable deploy failed')
 		);
-	} else if (row.tunnel_id) {
-		// Just rerender config without enabled host
-		void undeployHost(id).catch(() => null);
+	} else {
+		await undeployHost(id);
 	}
 
 	publish('host.toggled', { id, enabled: Boolean(newVal) });
@@ -509,8 +509,9 @@ hostsRouter.post('/:id/redeploy', requireAuth, requirePasswordSet, async (req, r
 });
 
 // ---------------------------------------------------------------------------
-// GET /:id/verify-dns — query 1.1.1.1 DoH to confirm the CNAME has
-// propagated. Used by the UI to show a clear DNS status badge.
+// GET /:id/verify-dns — query 1.1.1.1 DoH to confirm the record has
+// propagated, and Cloudflare's API for the target of a proxied CNAME
+// (flattened to A/AAAA in public DNS). Used by the UI for a DNS badge.
 // ---------------------------------------------------------------------------
 hostsRouter.get('/:id/verify-dns', requireAuth, requirePasswordSet, async (req, res) => {
 	if (!req.user) {
@@ -535,14 +536,18 @@ hostsRouter.get('/:id/verify-dns', requireAuth, requirePasswordSet, async (req, 
 		res.status(400).json({ error: 'host has no tunnel attached', code: 'BAD_REQUEST' });
 		return;
 	}
-	const tunnelRow = await knex<{ tunnel_id: string }>('tunnels').where({ id: row.tunnel_id }).first();
+	const tunnelRow = await knex<{ tunnel_id: string }>('tunnels').where('id', row.tunnel_id).first();
 	if (!tunnelRow) {
 		res.status(400).json({ error: 'tunnel not found', code: 'BAD_REQUEST' });
 		return;
 	}
 	const expected = `${tunnelRow.tunnel_id}.cfargotunnel.com`;
 	// Fast probe — single attempt, no retry; manual button click should be snappy
-	const result = await verifyDns(row.hostname, expected, { attempts: 1, intervalMs: 0 });
+	const result = await verifyDns(row.hostname, expected, {
+		attempts: 1,
+		intervalMs: 0,
+		lookupRecords: zoneRecordLookup(row.cf_zone_id, row.hostname),
+	});
 	res.json({ hostname: row.hostname, expected, result });
 });
 

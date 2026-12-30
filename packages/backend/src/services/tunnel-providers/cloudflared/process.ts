@@ -18,7 +18,7 @@
  *     so multi-tunnel installs don't fight over a single listener.
  */
 
-import { readFile, readdir } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { ManagedProcess, type ManagedProcessOptions, type ProcessStatus } from '../../managed-process.js';
 
 const HEALTH_CHECK_TIMEOUT_MS = 3_000;

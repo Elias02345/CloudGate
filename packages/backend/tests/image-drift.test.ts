@@ -23,7 +23,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { driftProblemsInNginxConf } from '../src/services/image-drift.js';
+import { driftProblemsInNginxConf, driftProblemsInRecoveryConf } from '../src/services/image-drift.js';
 
 /** Pre-0.3.2: recovery proxy present, no document headers. */
 const VULNERABLE_CONF = `
@@ -50,7 +50,21 @@ server {
 }
 `;
 
-/** 0.3.12 onwards. */
+/** 0.3.12 .. 0.10.0: headers present, client XFF appended, 1 MB restore limit. */
+const PRE_0_10_1 = `
+server {
+	listen 80 default_server;
+	location / {
+		add_header Content-Security-Policy "default-src 'self'; frame-ancestors 'none'" always;
+	}
+	location /api/ {
+		proxy_pass http://127.0.0.1:3000;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+	}
+}
+`;
+
+/** 0.10.1 onwards. */
 const CURRENT = `
 server {
 	listen 80 default_server;
@@ -59,6 +73,11 @@ server {
 	}
 	location /api/ {
 		proxy_pass http://127.0.0.1:3000;
+		proxy_set_header X-Forwarded-For $cg_client_ip;
+	}
+	location = /api/restore {
+		client_max_body_size 210m;
+		proxy_set_header X-Forwarded-For $cg_client_ip;
 	}
 }
 `;
@@ -89,9 +108,8 @@ describe('driftProblemsInNginxConf', () => {
 	it('flags an image whose UI can be framed', () => {
 		// Every pre-0.3.12 image: the /__recovery/ fix had landed, this one
 		// had not, and both live in a file the updater cannot replace.
-		const problems = driftProblemsInNginxConf(NO_RECOVERY_PROXY);
+		const problems = about(NO_RECOVERY_PROXY, 'frame');
 		expect(problems).toHaveLength(1);
-		expect(problems[0]).toContain('frame');
 		expect(problems[0]).toContain('docker compose pull');
 	});
 
@@ -99,8 +117,15 @@ describe('driftProblemsInNginxConf', () => {
 		expect(driftProblemsInNginxConf(CURRENT)).toEqual([]);
 	});
 
-	it('reports both problems for an image that predates both fixes', () => {
-		expect(driftProblemsInNginxConf(VULNERABLE_CONF)).toHaveLength(2);
+	it('flags an image that predates the 0.10.1 nginx hardening', () => {
+		const problems = driftProblemsInNginxConf(PRE_0_10_1);
+		expect(problems).toHaveLength(1);
+		expect(problems[0]).toContain('X-Forwarded-For');
+		expect(problems[0]).toContain('docker compose pull');
+	});
+
+	it('reports every problem for an image that predates all fixes', () => {
+		expect(driftProblemsInNginxConf(VULNERABLE_CONF)).toHaveLength(3);
 	});
 
 	it("the repository's own normal-mode config is clean", () => {
@@ -110,5 +135,22 @@ describe('driftProblemsInNginxConf', () => {
 			'utf8'
 		);
 		expect(driftProblemsInNginxConf(conf)).toEqual([]);
+	});
+});
+
+describe('driftProblemsInRecoveryConf', () => {
+	it('flags a recovery config that serves every address', () => {
+		const old = 'server { listen 80; location / { proxy_pass http://127.0.0.1:8001; } }';
+		const problems = driftProblemsInRecoveryConf(old);
+		expect(problems).toHaveLength(1);
+		expect(problems[0]).toContain('docker compose pull');
+	});
+
+	it("the repository's own recovery config is clean", () => {
+		const conf = readFileSync(
+			fileURLToPath(new URL('../../../docker/nginx/recovery.conf', import.meta.url)),
+			'utf8'
+		);
+		expect(driftProblemsInRecoveryConf(conf)).toEqual([]);
 	});
 });

@@ -11,6 +11,7 @@ import { Router, type Router as RouterType } from 'express';
 import { z } from 'zod';
 import { getConfig } from '../config.js';
 import { requireAdmin, requireAuth, requirePasswordSet } from '../middleware/auth.js';
+import { checkImageDrift } from '../services/image-drift.js';
 import {
 	getStatus,
 	readLastUpdateMarker,
@@ -23,7 +24,11 @@ import {
 export const updatesRouter: RouterType = Router();
 
 updatesRouter.get('/', requireAuth, requirePasswordSet, async (_req, res) => {
-	res.json(getStatus());
+	// image_drift: fixes this installation cannot get from a self-update
+	// because they live in the container image (services/image-drift.ts).
+	// The web UI shows the operator how to pull a new image while it is set.
+	const drift = checkImageDrift();
+	res.json({ ...getStatus(), image_drift: { stale: drift.stale, codes: drift.codes } });
 });
 
 updatesRouter.post('/check', requireAuth, requirePasswordSet, async (_req, res) => {

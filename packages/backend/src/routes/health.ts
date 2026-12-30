@@ -1,6 +1,6 @@
 import { existsSync, statSync } from 'node:fs';
 import { Router, type Router as RouterType } from 'express';
-import { VERSION, dataPath } from '../config.js';
+import { dataPath, VERSION } from '../config.js';
 import { getDb } from '../db/db.js';
 import { childLogger } from '../logger.js';
 import { requireAuth } from '../middleware/auth.js';

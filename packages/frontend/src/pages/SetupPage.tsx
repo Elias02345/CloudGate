@@ -1,20 +1,9 @@
-import {
-	Alert,
-	Anchor,
-	Button,
-	Card,
-	Center,
-	PasswordInput,
-	Stack,
-	Text,
-	TextInput,
-	Title,
-} from '@mantine/core';
+import { Alert, Button, Card, Center, PasswordInput, Stack, Text, TextInput, Title } from '@mantine/core';
 import { useForm } from '@mantine/form';
 import { IconAlertCircle, IconClock, IconUserPlus } from '@tabler/icons-react';
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { useMe } from '../api/auth.js';
 import { ApiError } from '../api/client.js';
 import { useSetup, useSetupStatus } from '../api/setup.js';
@@ -65,11 +54,13 @@ export function SetupPage() {
 		setup.error instanceof ApiError
 			? errCode === 'SETUP_NOT_LOCAL'
 				? t('setup.error_not_local')
-				: errCode === 'SETUP_WINDOW_CLOSED'
-					? t('setup.error_window_closed')
-					: errCode === 'SETUP_DONE'
-						? t('setup.error_already_done')
-						: setup.error.message
+				: errCode === 'SETUP_NOT_LOCAL_NAME'
+					? t('setup.error_not_local_name')
+					: errCode === 'SETUP_WINDOW_CLOSED'
+						? t('setup.error_window_closed')
+						: errCode === 'SETUP_DONE'
+							? t('setup.error_already_done')
+							: setup.error.message
 			: setup.error
 				? t('login.unknown_error')
 				: null;
@@ -139,9 +130,7 @@ export function SetupPage() {
 					</form>
 
 					<Text size="xs" c="dimmed" ta="center">
-						<Anchor component={Link} to="/restore">
-							{t('setup.restore_link')}
-						</Anchor>
+						{t('setup.restore_hint')}
 					</Text>
 				</Stack>
 			</Card>

@@ -11,6 +11,14 @@
  *                  — the UI surfaces a confirm card, user clicks Run, the
  *                  /api/ai/confirm-action endpoint actually runs the tool
  *   autonomous:    writes run directly, audit_log entry marked ai_initiated
+ *                  — EXCEPT destructive tools (delete_host), which always
+ *                  need the user's confirmation: autonomy governs
+ *                  convenience, not deletion.
+ *
+ * Every tool that takes an id checks ownership with the same helpers the
+ * HTTP routes use (ownsHost, findOwnedTunnel). The model is as untrusted as
+ * an HTTP caller — a prompt-injected tool result (a crafted log line, say)
+ * must not be able to reach another user's hosts or tunnels by guessing ids.
  *
  * Tools translate transparently to both Anthropic Tool-Use and OpenAI
  * Function-Calling — the LLM service handles the schema-translation.
@@ -30,6 +38,8 @@ export interface ToolDefinition {
 	description: string;
 	parameters: Record<string, unknown>; // JSON Schema
 	kind: 'read' | 'write';
+	/** Destructive writes always require user confirmation, even in autonomous mode. */
+	destructive?: boolean;
 	/** Optional summary for the suggest_only confirmation card. */
 	summarize?: (args: Record<string, unknown>) => string;
 }
@@ -114,7 +124,8 @@ const TOOLS: ToolDefinition[] = [
 	},
 	{
 		name: 'get_audit_log',
-		description: 'Read the audit log. Use to investigate recent activity before destructive operations.',
+		description:
+			"Read the current user's audit log entries. Use to investigate recent activity before destructive operations.",
 		parameters: {
 			type: 'object',
 			properties: {
@@ -159,14 +170,16 @@ const TOOLS: ToolDefinition[] = [
 	},
 	{
 		name: 'delete_host',
-		description: 'Remove a host (and its DNS record if applicable). Destructive — confirm with user.',
+		description:
+			'Remove a host (and its DNS record if applicable). Destructive: always needs the user to confirm. confirm_hostname must equal the hostname of the host being deleted.',
 		parameters: {
 			type: 'object',
-			required: ['id'],
-			properties: { id: { type: 'integer' } },
+			required: ['id', 'confirm_hostname'],
+			properties: { id: { type: 'integer' }, confirm_hostname: { type: 'string' } },
 		},
 		kind: 'write',
-		summarize: (a) => `Delete host ${a.id} (DNS record will also be removed)`,
+		destructive: true,
+		summarize: (a) => `Delete host ${a.id} (${a.confirm_hostname}) — its DNS record will also be removed`,
 	},
 	{
 		name: 'restart_tunnel',
@@ -200,7 +213,7 @@ export async function dispatchTool(
 	args: Record<string, unknown>,
 	ctx: { user_id: number; autonomy: LlmAutonomy; ip: string | null }
 ): Promise<ToolDispatchResult> {
-	if (tool.kind === 'write' && ctx.autonomy === 'suggest_only') {
+	if (tool.kind === 'write' && (ctx.autonomy === 'suggest_only' || tool.destructive)) {
 		// Store the pending action; UI will fetch + confirm
 		const token = randomUUID();
 		const knex = getDb();
@@ -279,11 +292,19 @@ async function runImpl(
 				hint: 'Detailed subsystem checks: run `GET /api/health/deep` against this CloudGate. This tool returns a stub — direct the user there.',
 			};
 		case 'list_hosts': {
+			// Same ownership rule as ownsHost() / GET /hosts: through either
+			// provider's account, or an unbound local_nginx host.
 			const hosts = await knex('proxy_hosts')
 				.leftJoin('tunnels', 'tunnels.id', 'proxy_hosts.tunnel_id')
 				.leftJoin('cloudflare_accounts', 'cloudflare_accounts.id', 'tunnels.cloudflare_account_id')
-				.where('cloudflare_accounts.user_id', ctx.user_id)
-				.orWhereNull('cloudflare_accounts.user_id')
+				.leftJoin('playit_accounts', 'playit_accounts.id', 'tunnels.playit_account_id')
+				.where((b) => {
+					b.where('cloudflare_accounts.user_id', ctx.user_id)
+						.orWhere('playit_accounts.user_id', ctx.user_id)
+						.orWhere((nested) => {
+							nested.whereNull('cloudflare_accounts.user_id').whereNull('playit_accounts.user_id');
+						});
+				})
 				.select(
 					'proxy_hosts.id',
 					'proxy_hosts.hostname',
@@ -297,10 +318,24 @@ async function runImpl(
 			return { hosts };
 		}
 		case 'get_host': {
-			const id = args.id;
-			const host = await knex('proxy_hosts').where({ id }).first();
-			if (!host) throw new Error(`Host ${id} not found`);
-			return host;
+			const id = Number(args.id);
+			const host = await requireOwnedHost(ctx.user_id, id);
+			// Only the fields the assistant needs — never the raw row.
+			return {
+				id: host.id,
+				hostname: host.hostname,
+				mode: host.mode,
+				protocol: host.protocol,
+				tunnel_id: host.tunnel_id,
+				cf_zone_id: host.cf_zone_id,
+				forward_scheme: host.forward_scheme,
+				forward_host: host.forward_host,
+				forward_port: host.forward_port,
+				path_prefix: host.path_prefix,
+				enabled: Boolean(host.enabled),
+				last_deployed_at: host.last_deployed_at,
+				last_error: host.last_error,
+			};
 		}
 		case 'list_tunnels': {
 			const tunnels = await knex('tunnels')
@@ -317,7 +352,8 @@ async function runImpl(
 		}
 		case 'get_tunnel_logs': {
 			const id = Number(args.id);
-			const lines = Math.min(Number(args.lines ?? 50), 500);
+			await requireOwnedTunnel(ctx.user_id, id);
+			const lines = Math.min(Math.max(Number(args.lines ?? 50) || 50, 1), 500);
 			const { logsOf } = await import('./tunnel-manager.js');
 			return { logs: logsOf(id, lines) };
 		}
@@ -337,9 +373,9 @@ async function runImpl(
 			return { zones };
 		}
 		case 'get_audit_log': {
-			let q = knex('audit_log').orderBy('created_at', 'desc');
+			let q = knex('audit_log').where({ user_id: ctx.user_id }).orderBy('created_at', 'desc');
 			if (args.action) q = q.where({ action: String(args.action) });
-			q = q.limit(Math.min(Number(args.limit ?? 20), 200));
+			q = q.limit(Math.min(Math.max(Number(args.limit ?? 20) || 20, 1), 200));
 			const rows = await q;
 			return { rows };
 		}
@@ -390,8 +426,7 @@ async function runImpl(
 		}
 		case 'toggle_host': {
 			const id = Number(args.id);
-			const host = await knex('proxy_hosts').where({ id }).first();
-			if (!host) throw new Error(`Host ${id} not found`);
+			const host = await requireOwnedHost(ctx.user_id, id);
 			const next = !host.enabled;
 			await knex('proxy_hosts')
 				.where({ id })
@@ -403,13 +438,20 @@ async function runImpl(
 		}
 		case 'delete_host': {
 			const id = Number(args.id);
+			const host = await requireOwnedHost(ctx.user_id, id);
+			if (String(args.confirm_hostname ?? '').toLowerCase() !== host.hostname.toLowerCase()) {
+				throw new Error(
+					`confirm_hostname does not match: host ${id} is ${host.hostname}. Nothing was deleted.`
+				);
+			}
 			const { undeployHost } = await import('./host-deploy.js');
 			await undeployHost(id);
 			await knex('proxy_hosts').where({ id }).delete();
-			return { deleted: id };
+			return { deleted: id, hostname: host.hostname };
 		}
 		case 'restart_tunnel': {
 			const id = Number(args.id);
+			await requireOwnedTunnel(ctx.user_id, id);
 			const { stopTunnel, startTunnel } = await import('./tunnel-manager.js');
 			await stopTunnel(id);
 			await startTunnel(id);
@@ -419,6 +461,23 @@ async function runImpl(
 		default:
 			throw new Error(`Unknown tool: ${name}`);
 	}
+}
+
+async function requireOwnedHost(userId: number, id: number) {
+	if (!Number.isInteger(id) || id <= 0) throw new Error('Invalid host id');
+	const { ownsHost } = await import('../routes/hosts.js');
+	const host = await ownsHost(userId, id);
+	// Same message whether it does not exist or belongs to someone else.
+	if (!host) throw new Error(`Host ${id} not found`);
+	return host;
+}
+
+async function requireOwnedTunnel(userId: number, id: number) {
+	if (!Number.isInteger(id) || id <= 0) throw new Error('Invalid tunnel id');
+	const { findOwnedTunnel } = await import('../routes/tunnels.js');
+	const tunnel = await findOwnedTunnel(userId, id);
+	if (!tunnel) throw new Error(`Tunnel ${id} not found`);
+	return tunnel;
 }
 
 /**

@@ -69,6 +69,10 @@
    installation. Removed in 0.3.2. It must not come back: see the comment in
    `docker/nginx/cloudgate.conf` and the detector in
    `packages/backend/src/services/image-drift.ts`.
+   Since 0.10.1 every Recovery UI API call needs a startup token (printed to
+   the container log and written to `/data/.recovery-token`), and
+   `recovery.conf` serves only loopback/LAN sources and refuses requests that
+   arrived through a Cloudflare tunnel (`CF-Connecting-IP`).
 
 ## Why two UIs?
 
@@ -100,12 +104,12 @@ so a fix to any of those reaches an installation only through a new image.
 
 ## Tech choices (summary)
 
-- **Node 22** runtime — native modules: `better-sqlite3`, `argon2`.
+- **Node 26** runtime (in-place updated installations: Node 22.14+) — native modules: `better-sqlite3`, `argon2`.
 - **Express 5** + **TypeScript** + **Objection/Knex** ORM.
 - **React 19** + **Vite 6** + **Mantine 7** + **TanStack Query 5** + **react-i18next**.
 - **cloudflared** (official Debian package) for the Cloudflare Tunnel daemon.
 - **playit-agent** (downloaded on demand, sha256-verified) for TCP/UDP tunnels via Playit.gg.
 - **s6-overlay v3** for process supervision.
-- **debian-bookworm-slim** base image for runtime stage.
+- **debian-trixie-slim** base image for runtime stage.
 
 See [`CLAUDE.md`](../CLAUDE.md) §9 for the binding tech-choice list and `package.json` files for exact versions.

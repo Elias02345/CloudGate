@@ -324,7 +324,7 @@ tunnelsRouter.get('/', requireAuth, requirePasswordSet, async (req, res) => {
 });
 
 // Helper: find tunnel by id ensuring the user owns it (via either provider's account).
-async function findOwnedTunnel(userId: number, id: number): Promise<TunnelRow | null> {
+export async function findOwnedTunnel(userId: number, id: number): Promise<TunnelRow | null> {
 	const knex = getDb();
 	const row = await knex<TunnelRow>('tunnels')
 		.leftJoin('cloudflare_accounts', 'cloudflare_accounts.id', 'tunnels.cloudflare_account_id')

@@ -9,6 +9,257 @@ _Nothing yet._
 
 ---
 
+## [0.11.0] — 2026-12-30
+
+The Christmas release: a security update after a new audit, and an updater that
+tells the truth. Updating is recommended for every installation, and strongly
+if you use the visitor login for hosts.
+
+> **One last wrong message.** The progress window of *this* update still comes
+> from your old version, so it may say "rolled back" once more. Reload the page
+> and check the version. From 0.11.0 on the message is correct.
+
+### Security
+
+- **The visitor login of protected hosts could be bypassed.** A forged CORS
+  preflight (`OPTIONS`) reached the service behind the login, its answer came
+  back in full, and a second hidden request could be smuggled along. Preflights
+  now carry no body, query or credentials, and only CORS headers are returned.
+- A visitor who dropped a WebSocket connection at the right moment could crash
+  the whole backend. Fixed.
+- Password and 2FA guessing at the visitor login is limited for parallel
+  requests too, not only for one attempt after another.
+- **Switched-off local-nginx hosts really go offline.** They stayed published,
+  and editing or redeploying could bring any switched-off host back. Leftovers
+  are removed at the first start.
+- An active second factor can no longer be replaced without the old one, and
+  2FA cannot be managed with an API key.
+- A restored backup can no longer bring its own `cloudflared` program.
+- The updater checks the version inside the signed archive and refuses
+  downgrades, so an old signed release cannot be passed off as a new one.
+- Editing a local-nginx host no longer drops its HTTPS certificate and redirect,
+  and renewed certificates are loaded without a restart.
+- First-run setup is refused under a public host name (DNS rebinding). Open
+  CloudGate by IP address or a local name for the setup.
+- Client addresses in the audit log can no longer be forged when CloudGate is
+  published through its own local-nginx host.
+- Event-stream tickets no longer appear in the request log, open streams end
+  when the password changes or the API key is revoked, and API key responses no
+  longer contain the key hash.
+- Dependencies with published advisories: node-forge 1.5.0, axios 1.23.0 and
+  tar 8.2.2. cloudflared 2026.12.2 and current Node and Debian base images.
+- Releases: the signing key is isolated from the build, release images are
+  built without cached system packages, the store publisher runs foreign code
+  as another user, and nightly images cannot fall behind the stable release.
+
+### Fixed
+
+- **Updates were reported as "rolled back" although they succeeded.** The
+  progress window lost its connection at once and took the still running old
+  version for a rollback. It now only reports what the updater recorded.
+- An update that stops early (disk full, damaged archive) shows its reason
+  instead of "installing" forever.
+- During an update the backend is fully stopped before files or the database
+  are replaced, and the Recovery UI restarts with the new version. This part
+  lives in the container image: pull the new image to get it.
+- The login page asks for the 2FA code. Accounts with 2FA could not sign in
+  through the web UI.
+
+---
+
+## [0.10.2] — 2026-12-14
+
+### Security
+
+- **Updates are now signed.** Releases are signed with the CloudGate release
+  key (ed25519, fingerprint `873B C0DF 0EF1 2215 C94B 4AE1 A6AF B506 3C4A 1E83`).
+  The public key is built into CloudGate itself, so from this version on the
+  self-updater refuses any update without a valid signature — also on
+  installations that only update inside the app. A compromised download or
+  release asset can no longer be installed. The signature is published as
+  `cloudgate-vX.Y.Z.tar.gz.asc`; see `SECURITY.md` to verify it yourself.
+
+### Added
+
+- **Notice for outdated container images.** If this installation updated itself
+  in the app but still runs an older container image, CloudGate now shows a
+  banner on every page: which security fixes are missing and the exact command
+  to get them (Docker Compose, installer script, or your platform's update).
+  It disappears once the new image runs.
+
+---
+
+## [0.10.1] — 2026-12-13
+
+Security release. Fixes every finding of the December 2026 security audit and
+penetration test. Updating is recommended for every installation.
+
+### Security
+
+- **Backup restore is hardened against hostile archives.** `tar` is upgraded to
+  8.x (fixes 22 advisories, including symlink extraction escapes on Linux). On
+  top of that, a restore now authenticates the whole backup before extracting
+  anything and rejects any archive that contains links, devices, absolute
+  paths, `..`, or files outside the paths a CloudGate backup holds. Archive
+  owners are never applied.
+- **No unauthenticated restore any more.** `POST /api/restore/first-run` (which
+  could never actually run) and the public `GET /api/restore/eligibility` probe
+  are removed. On a fresh install, finish the setup, then restore on the Backup
+  page.
+- **Recovery UI needs a token.** Every Recovery UI action requires a token that
+  is printed to the container log on start (`docker logs cloudgate`, line
+  `[recovery-ui] Recovery token: …`) and written to `/data/.recovery-token`. In
+  recovery mode, nginx answers only loopback/LAN addresses and refuses requests
+  that came through a Cloudflare tunnel. Restoring a DB snapshot that is older
+  than the live database asks for a second confirmation. The Recovery UI no
+  longer runs as root unless `/data` itself is root-owned.
+- **Passwords no longer leak into the log through malformed requests.** A
+  request with broken JSON used to be logged together with its raw body
+  (passwords, backup passphrases) and answered with 500. It is now answered
+  with 400 and logged without the body. Credentials in query strings (such as
+  the SSE ticket) are redacted in the request log.
+- **Audit-log IP addresses can no longer be forged** with a client-supplied
+  `X-Forwarded-For` header.
+- **AI assistant tools enforce ownership** like the HTTP routes do, and
+  deleting a host through the assistant always needs your confirmation (and the
+  exact hostname), even in autonomous mode.
+- **Certificate issuance is ownership-scoped**: only the owner of a host can
+  issue its certificate, using only their own Cloudflare zones.
+- Host configs: a hostname is sanitised before it is written into an nginx
+  config, like every other field already was.
+- Backup/restore key derivation no longer blocks the server, and both
+  endpoints are rate-limited.
+- The self-updater requires a valid GPG signature on every update as soon as
+  the image ships the release public key. Release images now carry SLSA build
+  provenance and an SBOM. Base images are pinned by digest.
+- The installer (`install/lxc-install.sh`) installs a fixed release instead of
+  `:latest`, builds from the release tag instead of `main`, and starts the
+  container with `no-new-privileges` and a minimal capability set.
+  `docker/docker-compose.yml` uses the same capability set.
+- Store publishing no longer exposes its token to upstream store validators.
+- The frontend no longer ships source maps.
+
+### Changed
+
+- New backups use format v2 (PBKDF2-SHA256 with 600 000 iterations, recorded in
+  the file). Backups from older versions still restore. **A backup made by
+  0.10.1 cannot be restored by 0.10.0 or older.**
+- Backup restores of real-sized backups work again: nginx accepted only 1 MB,
+  the restore endpoint now accepts up to 200 MB as intended.
+- After a restore, CloudGate restarts itself to load the restored data (inside
+  the official image); you log in again.
+- Audit-log entries older than 365 days are pruned daily. Set
+  `CLOUDGATE_AUDIT_RETENTION_DAYS=0` to keep them forever, or another number of
+  days.
+- Read-scope API keys may now mint SSE tickets (`POST /api/events/ticket`) to
+  follow the live event stream.
+- Malformed JSON requests answer 400 instead of 500.
+
+### Fixed
+
+- Certificate expiry dates are read from the issued certificate instead of
+  being assumed as 90 days.
+- A failed backup export no longer appends a JSON error to a started download.
+- The update history is read from the end of the file instead of loading it
+  whole on every request.
+
+---
+
+## [0.10.0] — 2026-12-01
+
+### Added
+
+- Native MCP server at `/api/mcp` (Streamable HTTP), so Hermes Agent and other
+  MCP clients can monitor and manage CloudGate. Authentication uses the existing
+  API keys: a `read` key only monitors (status overview, hosts, diagnostics,
+  tunnel logs, audit log), an `admin` key can also publish, change and delete
+  hosts and restart tunnels. Writes appear in the audit log as `mcp.<tool>`.
+  Setup: [`docs/MCP.md`](docs/MCP.md).
+- The API keys page shows the MCP endpoint with a ready-to-paste Hermes config.
+
+### Changed
+
+- Read-scope API keys may now send `POST` to `/api/mcp` only. The tools they can
+  call there are read-only; every other non-GET request is still refused.
+- The container image runs on **Node 26** and **Debian 13 (trixie)**. Updating
+  through the UI keeps the system parts of your existing image (Node 22, Debian
+  12) and works there; `docker compose pull && docker compose up -d` gets the
+  new base.
+- cloudflared 2026.11.2 (fetched into `/data` after an in-app update, as
+  before) and s6-overlay 3.2.3.2.
+- Dependencies raised to current releases, including major versions: Mantine 9,
+  Vite 8, i18next 27, TypeScript 7, Cloudflare SDK 7, jose 6, otplib 13,
+  better-sqlite3 13, OpenAI SDK 7, Anthropic SDK 1. Unused `objection` and
+  `dotenv` removed.
+- Building from source needs pnpm 11.
+
+### Fixed
+
+- The Recovery UI could not show the application log: it looked for
+  `cloudgate.log`, but the log files are numbered.
+- In-app updates on arm64 shipped an x64 SQLite binary in the release bundle.
+  The bundle now carries binaries for both architectures.
+
+### Security
+
+- `follow-redirects` 1.16.3 (GHSA-mrwp-f3q8-3g9p), `node-forge` 1.4.3 and
+  `i18next` 27 close all open dependency advisories.
+
+---
+
+## [0.9.1] — 2026-10-29
+
+### Fixed
+
+- "Verify DNS" reported a missing record for every working tunnel host
+  (#104). It asked public DNS for a CNAME, but tunnel records are proxied,
+  and Cloudflare flattens a proxied CNAME to its own A/AAAA addresses. The
+  check now asks for the address and reads the real CNAME target from the
+  Cloudflare API, so a record pointing at the wrong tunnel is still caught.
+  The same check runs after each deploy, so the false "didn't see a CNAME"
+  warning disappears there too.
+- Bulk import could fail on some hosts with `ENOENT ... rename
+  '/data/cloudflared/config.yml.<pid>.tmp'` (#105). Concurrent deploys wrote
+  the cloudflared config through one shared temp file, so all but the first
+  rename failed; a render that read the hosts earlier could also land last
+  and leave hosts out. Config rebuilds now run one at a time with unique temp
+  names (nginx host configs too). Hosts hit by this before only need a
+  re-deploy.
+- Store installations (TrueNAS, Unraid, Umbrel, ZimaOS) shipped an outdated
+  cloudflared (#103). These run with in-app updates disabled and use the
+  cloudflared in the image, which was 2026.9.1. Bumped to 2026.10.5; update
+  the app in your store to get it.
+
+### Security
+
+- `zod` 4.6.7 (was 3.25.76, GHSA-mrhx-c7xc-m3w5, high: memory exhaustion on
+  oversized input). Replaces Dependabot PR #102, whose build failed.
+- `node-forge` 1.4.2 via override (GHSA-86w9-cpqp-85rv, high: RSA signature
+  verification, pulled in by `acme-client`).
+- `qs` 6.16.1+ via override (GHSA-6pq8-jhm2-2vcw, moderate: DoS).
+- `i18next-http-backend` 4.0.6 (GHSA-3cmx-xjww-583x, low).
+- cloudflared 2026.10.5, SHA256 checked against Cloudflare's release notes.
+- CI and the Docker build now install strictly from the lockfile, so a build
+  can no longer pull dependency versions nobody reviewed.
+- New `Security` workflow: weekly and on every PR it fails on high or
+  critical advisories, and weekly it flags a cloudflared pin that is behind
+  the latest release. Dependabot now also proposes regular version updates
+  for npm, GitHub Actions and the Docker base images.
+- `react-joyride` 3.2.0 (was 2.9.3). Drops the unpatched `deepmerge`
+  (GHSA-gcqx-w48m-w2h4, low) and supports React 19 officially. `pnpm audit`
+  now reports no known vulnerabilities.
+
+### Changed
+
+- The guided tour runs on react-joyride 3. Each stop now navigates to its
+  page and waits for its target itself, so stops are no longer skipped while
+  a page is still loading. Looks and texts are unchanged; Escape, the close
+  button and "Skip" still end the tour.
+- `pnpm dev` works again: the dev server's dependency pre-bundling now uses
+  the same `es2022` target as the production build.
+
+---
+
 ## [0.9.0] — 2026-10-24
 
 ### Added
