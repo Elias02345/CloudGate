@@ -22,6 +22,9 @@
 
 set -uo pipefail   # NOT -e — we handle each step manually
 
+# s6-svc lives in /command, which is missing from PATH under `docker exec`.
+export PATH="/command:${PATH}"
+
 readonly ARCHIVE="${1:-}"
 readonly TARGET_VERSION="${2:-unknown}"
 readonly OLD_VERSION="$(cat /app/.version 2>/dev/null || echo unknown)"
@@ -348,8 +351,10 @@ log "Health-check loop (max 60s)"
 healthy=no
 HEALTH_LAST=""
 for _ in $(seq 1 30); do
-  HEALTH_LAST="$(curl -fsS --max-time 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/health 2>/dev/null || echo 'connect-fail')"
-  if [[ "${HEALTH_LAST}" == "200" ]]; then
+  # The version matters as much as the 200: an old backend that was never
+  # stopped answers just as healthily.
+  HEALTH_LAST="$(curl -fsS --max-time 2 http://127.0.0.1:3000/api/health 2>/dev/null || echo 'connect-fail')"
+  if [[ "${HEALTH_LAST}" == *"\"version\":\"${TARGET_VERSION#v}\""* ]]; then
     healthy=yes
     break
   fi
@@ -357,7 +362,7 @@ for _ in $(seq 1 30); do
 done
 
 if [[ "${healthy}" != "yes" ]]; then
-  bail_with_rollback "new backend never became healthy (last http_code=${HEALTH_LAST})"
+  bail_with_rollback "new backend never became healthy (last answer: ${HEALTH_LAST})"
 fi
 
 # -----------------------------------------------------------------------------
