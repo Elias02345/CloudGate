@@ -43,6 +43,15 @@ const ALLOWED_TREES = ['secrets', 'cloudflared', 'nginx/custom', 'nginx/certs'];
 /** Bare parent directories that may appear as directory entries. */
 const ALLOWED_PARENT_DIRS = new Set(['db', 'nginx']);
 
+/**
+ * Executables. The backend runs cloudflared from here as root, so a backup must
+ * never bring its own. Exports leave this directory out; only backups of the
+ * very first releases contain it, so it is skipped instead of refused — the
+ * pinned binary is downloaded again when needed.
+ */
+const isSkipped = (path: string | null): boolean =>
+	path === 'cloudflared/bin' || !!path?.startsWith('cloudflared/bin/');
+
 const FILE_TYPES = new Set(['File', 'OldFile', 'ContiguousFile']);
 /** Header-only records tar uses internally; they never become files. */
 const META_TYPES = new Set([
@@ -210,7 +219,7 @@ export async function restoreFromBuffer(
 			filter: (_path, entry) => {
 				try {
 					assertEntryAllowed(entry);
-					return true;
+					return !isSkipped(normaliseEntryPath(entry.path));
 				} catch {
 					return false;
 				}

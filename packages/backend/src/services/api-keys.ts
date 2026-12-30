@@ -33,8 +33,11 @@ export interface ApiKeyRow {
 	created_at: string;
 }
 
+/** What the API returns for a key. */
+export type PublicApiKeyRow = Omit<ApiKeyRow, 'user_id'>;
+
 export interface CreateApiKeyResult {
-	row: ApiKeyRow;
+	row: PublicApiKeyRow;
 	/** The full key — show ONCE, never persisted in plaintext. */
 	plaintext: string;
 }
@@ -74,6 +77,18 @@ function generateKey(): { full: string; prefix: string; hash: string } {
 	return { full, prefix, hash: hashKey(full) };
 }
 
+/** Everything but key_hash, which has no business leaving the server. */
+const PUBLIC_COLUMNS = [
+	'id',
+	'name',
+	'prefix',
+	'scope',
+	'last_used_at',
+	'last_used_ip',
+	'expires_at',
+	'created_at',
+] as const;
+
 export async function createApiKey(args: {
 	user_id: number;
 	name: string;
@@ -92,14 +107,25 @@ export async function createApiKey(args: {
 		expires_at: args.expires_at ?? null,
 		created_at: now,
 	});
-	const row = await knex<ApiKeyRow>('api_keys').where({ id }).first();
+	const row = await knex<ApiKeyRow>('api_keys')
+		.where({ id })
+		.first(...PUBLIC_COLUMNS);
 	if (!row) throw new Error('Failed to read back newly created api_key row');
 	return { row, plaintext: full };
 }
 
-export async function listApiKeys(userId: number): Promise<ApiKeyRow[]> {
+export async function listApiKeys(userId: number): Promise<PublicApiKeyRow[]> {
 	const knex = getDb();
-	return knex<ApiKeyRow>('api_keys').where({ user_id: userId }).orderBy('created_at', 'desc');
+	return knex<ApiKeyRow>('api_keys')
+		.where({ user_id: userId })
+		.orderBy('created_at', 'desc')
+		.select(...PUBLIC_COLUMNS);
+}
+
+/** Not revoked and not expired. */
+export async function apiKeyExists(id: number): Promise<boolean> {
+	const row = await getDb()<ApiKeyRow>('api_keys').where({ id }).first('expires_at');
+	return !!row && (!row.expires_at || new Date(row.expires_at).getTime() > Date.now());
 }
 
 export async function revokeApiKey(userId: number, id: number): Promise<boolean> {
@@ -119,7 +145,9 @@ export async function rotateApiKey(userId: number, id: number): Promise<CreateAp
 		last_used_at: null,
 		last_used_ip: null,
 	});
-	const updated = await knex<ApiKeyRow>('api_keys').where({ id }).first();
+	const updated = await knex<ApiKeyRow>('api_keys')
+		.where({ id })
+		.first(...PUBLIC_COLUMNS);
 	if (!updated) throw new Error('rotate: row vanished mid-update');
 	return { row: updated, plaintext: full };
 }

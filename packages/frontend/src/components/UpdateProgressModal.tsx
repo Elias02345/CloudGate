@@ -1,18 +1,14 @@
 /**
  * Interactive in-app update flow.
  *
- * One full-screen modal that walks the user through:
- *   1. download archive (live byte counter + percentage)
- *   2. download SHA + GPG sidecars
- *   3. verify checksum + signature
- *   4. hand off to /app/bin/apply-update.sh (backend dies here)
- *   5. container restart — modal switches to polling /api/health
- *   6. backend comes back with new version → SUCCESS card with auto-reload
+ * One modal that follows an update from download to the restarted backend:
+ * download → verify → hand-off to /app/bin/apply-update.sh → restart → result.
  *
- * The SSE connection naturally drops mid-step 4. We detect that, switch to
- * a 2-second /api/health poll, interpolate progress 65→95% based on wall
- * clock, and fetch /api/updates/log + /api/updates/last once the new
- * backend is reachable so the user sees what apply-update.sh did.
+ * It only polls: /api/health for the running version, /api/updates for the
+ * progress, /api/updates/last for the result apply-update.sh recorded. The
+ * backend goes away in the middle of this, so nothing here depends on a
+ * connection staying open. How the update ended is decided in
+ * api/update-outcome.ts.
  */
 
 import {
@@ -48,13 +44,12 @@ import {
 } from '@tabler/icons-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { getStoredToken } from '../api/client.js';
+import { decideOutcome, isUpdateRunning } from '../api/update-outcome.js';
 import {
 	fetchLastUpdate,
 	fetchUpdateLog,
-	type LastUpdateMarker,
+	fetchUpdateStatus,
 	pingHealth,
-	type UpdateStatus,
 	type UpdateStep,
 } from '../api/updates.js';
 import { Tooltip } from './Tooltip.js';
@@ -67,7 +62,23 @@ interface UpdateProgressModalProps {
 	targetVersion: string;
 	/** Version we started from. */
 	startingVersion: string;
+	/** Set when the backend refused or aborted the install request. */
+	installError?: string | null;
 }
+
+const POLL_MS = 1500;
+/**
+ * Without any result after this long, say so instead of spinning forever. The
+ * slowest legitimate path (big download on a slow line, 3 min migration limit,
+ * 1 min health check) stays well below it.
+ */
+const GIVE_UP_MS = 30 * 60 * 1000;
+/**
+ * The old version is back, no install is running and nothing was recorded: the
+ * container was restarted mid-update. A rollback writes its marker within
+ * seconds of restarting the backend, so waiting longer than this is pointless.
+ */
+const INTERRUPTED_MS = 60 * 1000;
 
 /** Ordered list of stages shown in the UI. */
 const STAGES: { id: UpdateStep; i18nKey: string }[] = [
@@ -85,12 +96,13 @@ const STAGES: { id: UpdateStep; i18nKey: string }[] = [
 const STAGE_ORDER: UpdateStep[] = STAGES.map((s) => s.id);
 
 type Phase =
-	| 'connecting' // initial state before any SSE message
-	| 'streaming' // SSE is live, we're getting events
-	| 'reconnecting' // SSE dropped, polling /api/health
-	| 'success' // new backend reachable, version changed →
-	| 'rolled_back' // new backend reachable, version unchanged + marker says rolled_back
-	| 'failed'; // explicit failure observed
+	| 'connecting' // nothing heard from the backend yet
+	| 'streaming' // backend reachable, install in progress
+	| 'reconnecting' // backend down, waiting for the restart
+	| 'success'
+	| 'rolled_back'
+	| 'failed'
+	| 'unknown'; // no result (GIVE_UP_MS, INTERRUPTED_MS)
 
 interface InternalProgress {
 	step: UpdateStep | null;
@@ -113,12 +125,13 @@ export function UpdateProgressModal({
 	onClose,
 	targetVersion,
 	startingVersion,
+	installError = null,
 }: UpdateProgressModalProps) {
 	const { t } = useTranslation();
 	const [progress, setProgress] = useState<InternalProgress>(INITIAL_PROGRESS);
 	const [phase, setPhase] = useState<Phase>('connecting');
 	const [logLines, setLogLines] = useState<string[]>([]);
-	const [marker, setMarker] = useState<LastUpdateMarker | null>(null);
+	const [reason, setReason] = useState<string | null>(null);
 	const [terminalOpen, setTerminalOpen] = useState(false);
 	const [autoReloadIn, setAutoReloadIn] = useState<number | null>(null);
 	const [spawnedAt, setSpawnedAt] = useState<number | null>(null);
@@ -130,93 +143,106 @@ export function UpdateProgressModal({
 			setProgress(INITIAL_PROGRESS);
 			setPhase('connecting');
 			setLogLines([]);
-			setMarker(null);
+			setReason(null);
 			setAutoReloadIn(null);
 			setSpawnedAt(null);
 		}
 	}, [opened]);
 
-	// SSE subscription to `update.progress` + `update.installing` + `update.failed`
-	// biome-ignore lint/correctness/useExhaustiveDependencies: phase/spawnedAt would create duplicate EventSource subscriptions if added
+	// The install request itself was refused or aborted.
 	useEffect(() => {
-		if (!opened) return;
-		const token = getStoredToken();
-		if (!token) return;
+		if (!opened || !installError) return;
+		setReason(installError);
+		setPhase('failed');
+	}, [opened, installError]);
 
-		const es = new EventSource(
-			`/api/events?access_token=${encodeURIComponent(token)}&topics=update.progress,update.installing,update.failed`
-		);
+	// Follow the update until there is a result.
+	useEffect(() => {
+		if (!opened || installError) return;
+		let cancelled = false;
 
-		const onProgress = (ev: MessageEvent) => {
-			try {
-				const env = JSON.parse(ev.data) as {
-					payload: {
-						step: UpdateStep;
-						step_label: string;
-						overall_progress: number;
-						download_bytes: number | null;
-						download_total: number | null;
-					};
-				};
-				const p = env.payload;
-				setProgress({
-					step: p.step,
-					step_label: p.step_label,
-					overall_progress: p.overall_progress,
-					download_bytes: p.download_bytes,
-					download_total: p.download_total,
-				});
-				if (phase === 'connecting') setPhase('streaming');
-				if (p.step === 'apply_running' && spawnedAt === null) {
-					setSpawnedAt(Date.now());
+		const follow = async () => {
+			const startedAt = Date.now();
+			let previousMarker: string | null | undefined;
+			let runSeen = false;
+			let idleSince: number | null = null;
+
+			while (!cancelled) {
+				if (previousMarker === undefined) {
+					previousMarker = await fetchLastUpdate()
+						.then((m) => m?.started_at ?? null)
+						.catch(() => undefined);
 				}
-			} catch {
-				/* ignore */
+
+				const health = await pingHealth(1500);
+				if (cancelled) return;
+
+				if (!health) {
+					if (runSeen) setPhase('reconnecting');
+				} else {
+					const [status, marker] = await Promise.all([
+						fetchUpdateStatus().catch(() => null),
+						fetchLastUpdate().catch(() => null),
+					]);
+					if (cancelled) return;
+
+					if (status && isUpdateRunning(status)) {
+						runSeen = true;
+						idleSince = null;
+						setPhase('streaming');
+						setProgress((prev) => ({
+							step: status.step ?? prev.step,
+							step_label: status.step_label ?? prev.step_label,
+							overall_progress: Math.max(prev.overall_progress, status.overall_progress ?? 0),
+							download_bytes: status.download_bytes ?? null,
+							download_total: status.download_total ?? null,
+						}));
+						if (status.step === 'apply_running') setSpawnedAt((at) => at ?? Date.now());
+					} else if (status && runSeen) {
+						idleSince ??= Date.now();
+					}
+
+					const outcome = decideOutcome({
+						runningVersion: health.version,
+						startingVersion,
+						marker,
+						previousMarker,
+						status,
+						runSeen,
+					});
+					if (outcome) {
+						await finish(outcome.phase, 'reason' in outcome ? outcome.reason : null);
+						return;
+					}
+				}
+
+				const interrupted = idleSince !== null && Date.now() - idleSince > INTERRUPTED_MS;
+				if (interrupted || Date.now() - startedAt > GIVE_UP_MS) {
+					await finish('unknown', null);
+					return;
+				}
+				await sleep(POLL_MS);
 			}
 		};
 
-		const onFailed = (ev: MessageEvent) => {
-			try {
-				const env = JSON.parse(ev.data) as { payload: { error?: string } };
-				appendLog(`✗ ${env.payload.error ?? 'Update failed'}`);
-			} catch {
-				/* ignore */
+		const finish = async (result: Phase, why: string | null) => {
+			setReason(why);
+			setPhase(result);
+			if (result === 'success') {
+				setProgress((p) => ({ ...p, overall_progress: 100, step: 'done', step_label: null }));
 			}
-			setPhase('failed');
+			// What apply-update.sh did while the backend was down.
+			const log = await fetchUpdateLog(300).catch(() => ({ lines: [], byte_offset: 0 }));
+			if (cancelled) return;
+			setLogLines(log.lines);
+			if (result !== 'success' && log.lines.length > 0) setTerminalOpen(true);
 		};
 
-		es.addEventListener('update.progress', onProgress as EventListener);
-		es.addEventListener('update.installing', onProgress as EventListener);
-		es.addEventListener('update.failed', onFailed as EventListener);
-
-		const appendLog = (line: string) =>
-			setLogLines((prev) => [...prev.slice(-499), `[${new Date().toLocaleTimeString()}] ${line}`]);
-
-		appendLog(`Subscribed to update events for target ${targetVersion}`);
-
-		// Detect connection drop. Once apply_running fires the backend will die
-		// shortly — we switch to polling mode.
-		const onError = () => {
-			es.close();
-			if (phase !== 'success' && phase !== 'failed' && phase !== 'rolled_back') {
-				appendLog('SSE connection dropped — container is restarting');
-				setPhase('reconnecting');
-			}
-		};
-		es.addEventListener('error', onError);
-
+		void follow();
 		return () => {
-			es.removeEventListener('update.progress', onProgress as EventListener);
-			es.removeEventListener('update.installing', onProgress as EventListener);
-			es.removeEventListener('update.failed', onFailed as EventListener);
-			es.removeEventListener('error', onError);
-			es.close();
+			cancelled = true;
 		};
-		// We intentionally exclude `phase` and `spawnedAt` — the effect should only
-		// run once per `opened` + `targetVersion` to avoid creating duplicate
-		// EventSource subscriptions.
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [opened, targetVersion]);
+	}, [opened, installError, startingVersion]);
 
 	// Wall-clock interpolation between spawn_apply (~65%) and apply_running (~95%)
 	useEffect(() => {
@@ -234,47 +260,6 @@ export function UpdateProgressModal({
 		}, 500);
 		return () => clearInterval(interval);
 	}, [phase, progress.step, spawnedAt]);
-
-	// /api/health poll while reconnecting
-	useEffect(() => {
-		if (phase !== 'reconnecting') return;
-		let cancelled = false;
-		const poll = async () => {
-			while (!cancelled) {
-				const result = await pingHealth(1500);
-				if (cancelled) return;
-				if (result) {
-					if (result.version !== startingVersion) {
-						setPhase('success');
-						setProgress((p) => ({ ...p, overall_progress: 100, step: 'done', step_label: 'Done' }));
-					} else {
-						// Backend is back but version didn't change — likely rolled back
-						const m = await fetchLastUpdate().catch(() => null);
-						if (cancelled) return;
-						if (m) setMarker(m);
-						if (m?.outcome === 'rolled_back') setPhase('rolled_back');
-						else if (m?.outcome === 'failed') setPhase('failed');
-						else setPhase('rolled_back'); // best guess
-					}
-					// Fetch the full log so the user sees what apply did
-					const log = await fetchUpdateLog(300).catch(() => ({ lines: [], byte_offset: 0 }));
-					if (cancelled) return;
-					if (log.lines.length > 0) {
-						setLogLines((prev) => [...prev, '— historical log —', ...log.lines]);
-						// Auto-open the terminal so the user sees the actual rollback reason
-						// without having to click around.
-						setTerminalOpen(true);
-					}
-					return;
-				}
-				await sleep(2000);
-			}
-		};
-		void poll();
-		return () => {
-			cancelled = true;
-		};
-	}, [phase, startingVersion]);
 
 	// Auto-reload countdown after success
 	useEffect(() => {
@@ -320,13 +305,14 @@ export function UpdateProgressModal({
 		return fmt(progress.download_bytes);
 	}, [progress.download_bytes, progress.download_total]);
 
-	const isTerminal = phase === 'success' || phase === 'failed' || phase === 'rolled_back';
+	const isTerminal =
+		phase === 'success' || phase === 'failed' || phase === 'rolled_back' || phase === 'unknown';
 	const headerIcon =
 		phase === 'success' ? (
 			<IconCircleCheck size={28} color="#22c55e" />
 		) : phase === 'failed' ? (
 			<IconCircleX size={28} color="#ef4444" />
-		) : phase === 'rolled_back' ? (
+		) : phase === 'rolled_back' || phase === 'unknown' ? (
 			<IconAlertTriangle size={28} color="#f59e0b" />
 		) : (
 			<IconArrowUp size={28} color="#ff6620" className="cg-anim-pulse" />
@@ -337,7 +323,7 @@ export function UpdateProgressModal({
 			? 'green'
 			: phase === 'failed'
 				? 'red'
-				: phase === 'rolled_back'
+				: phase === 'rolled_back' || phase === 'unknown'
 					? 'orange'
 					: 'cg-orange';
 
@@ -352,7 +338,9 @@ export function UpdateProgressModal({
 						? t('update_modal.phase_success')
 						: phase === 'rolled_back'
 							? t('update_modal.phase_rolled_back')
-							: t('update_modal.phase_failed');
+							: phase === 'unknown'
+								? t('update_modal.phase_unknown')
+								: t('update_modal.phase_failed');
 
 	// ---------------------------------------------------------------------
 
@@ -377,7 +365,9 @@ export function UpdateProgressModal({
 									? t('update_modal.title_failed')
 									: phase === 'rolled_back'
 										? t('update_modal.title_rolled_back')
-										: t('update_modal.title_installing', { version: targetVersion })}
+										: phase === 'unknown'
+											? t('update_modal.title_unknown')
+											: t('update_modal.title_installing', { version: targetVersion })}
 						</Title>
 						<Text size="xs" c="dimmed">
 							{t('update_modal.from_to', { from: startingVersion, to: targetVersion })}
@@ -404,7 +394,9 @@ export function UpdateProgressModal({
 								? 'green'
 								: phase === 'failed' || phase === 'rolled_back'
 									? 'red'
-									: 'cg-orange'
+									: phase === 'unknown'
+										? 'orange'
+										: 'cg-orange'
 						}
 						animated={!isTerminal}
 						size="lg"
@@ -442,7 +434,7 @@ export function UpdateProgressModal({
 					</Alert>
 				)}
 
-				{phase === 'rolled_back' && marker && (
+				{phase === 'rolled_back' && (
 					<Alert
 						color="orange"
 						icon={<IconAlertTriangle size={20} />}
@@ -450,14 +442,27 @@ export function UpdateProgressModal({
 					>
 						<Stack gap="xs">
 							<Text size="sm">{t('update_modal.rolled_back_body')}</Text>
-							<Code block>{marker.reason}</Code>
+							{reason && <Code block>{reason}</Code>}
 						</Stack>
 					</Alert>
 				)}
 
 				{phase === 'failed' && (
 					<Alert color="red" icon={<IconCircleX size={20} />} title={t('update_modal.failed_title')}>
-						<Text size="sm">{t('update_modal.failed_body')}</Text>
+						<Stack gap="xs">
+							<Text size="sm">{t('update_modal.failed_body')}</Text>
+							{reason && <Code block>{reason}</Code>}
+						</Stack>
+					</Alert>
+				)}
+
+				{phase === 'unknown' && (
+					<Alert
+						color="orange"
+						icon={<IconAlertTriangle size={20} />}
+						title={t('update_modal.unknown_title')}
+					>
+						<Text size="sm">{t('update_modal.unknown_body')}</Text>
 					</Alert>
 				)}
 
@@ -591,19 +596,4 @@ export function UpdateProgressModal({
 
 function sleep(ms: number): Promise<void> {
 	return new Promise((r) => setTimeout(r, ms));
-}
-
-/**
- * Convenience helper: when a parent's UpdatesPage wants to kick off an
- * install + immediately open the modal. Exported here so the page doesn't
- * have to know about phase state details.
- */
-export function shouldShowModalForStatus(status: UpdateStatus | undefined): boolean {
-	if (!status) return false;
-	return (
-		status.state === 'downloading' ||
-		status.state === 'verifying' ||
-		status.state === 'installing' ||
-		status.state === 'rolling_back'
-	);
 }

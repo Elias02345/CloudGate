@@ -170,6 +170,7 @@
     "title_success": "Aktualisiert auf {{version}}",
     "title_failed": "Update fehlgeschlagen",
     "title_rolled_back": "Update zurückgerollt",
+    "title_unknown": "Update-Ergebnis unklar",
     "from_to": "von {{from}} → nach {{to}}",
     "phase_connecting": "Verbinde…",
     "phase_streaming": "Live",
@@ -177,6 +178,7 @@
     "phase_success": "Erfolgreich",
     "phase_failed": "Fehlgeschlagen",
     "phase_rolled_back": "Zurückgerollt",
+    "phase_unknown": "Unklar",
     "polling_health": "Prüfe /api/health",
     "health_polling_hint": "Backend ist offline während das neue /app/ getauscht wird; wir pingen /api/health alle 2 Sekunden um den Neustart zu erkennen.",
     "stage_lock": "Update-Slot reservieren",
@@ -199,6 +201,8 @@
     "rolled_back_body": "CloudGate hat ein Problem erkannt und die vorherige Version wiederhergestellt. Grund:",
     "failed_title": "Update fehlgeschlagen vor dem Swap",
     "failed_body": "Es wurde nichts geändert. Schau ins Terminal für die Ursache.",
+    "unknown_title": "Kein Ergebnis vom Updater",
+    "unknown_body": "Zu diesem Update liegt kein Ergebnis vor, zum Beispiel weil der Container währenddessen neu gestartet wurde. Lade die Seite neu und prüfe die installierte Version. Das Terminal unten und das Container-Log zeigen, wo das Update steht.",
     "open_recovery": "Recovery-UI öffnen →"
   },
   "login": {
@@ -210,6 +214,11 @@
     "password_required": "Passwort erforderlich",
     "failed": "Anmeldung fehlgeschlagen",
     "bad_credentials": "E-Mail oder Passwort ist falsch.",
+    "totp_code": "2FA-Code",
+    "totp_hint": "Sechsstelliger Code aus deiner Authenticator-App.",
+    "totp_format": "Der Code besteht aus 6 Ziffern",
+    "totp_invalid": "Der 2FA-Code stimmt nicht.",
+    "totp_replay": "Dieser Code wurde schon benutzt. Warte auf den nächsten.",
     "unknown_error": "Etwas ging schief. Bitte erneut versuchen."
   },
   "onboarding": {
@@ -316,6 +325,7 @@
     "submit": "Admin-Account anlegen",
     "failed": "Einrichtung fehlgeschlagen",
     "error_not_local": "Die Einrichtung ist nur aus deinem lokalen Netzwerk erlaubt. Öffne CloudGate von einem Gerät in deinem LAN (oder über ein VPN wie Tailscale), nicht über einen öffentlichen Tunnel.",
+    "error_not_local_name": "Die Einrichtung ist nur über eine lokale Adresse erlaubt. Öffne CloudGate direkt über die IP-Adresse, zum Beispiel http://192.168.1.10:8080. Danach kannst du deine Domain ganz normal verwenden.",
     "error_window_closed": "Die Einrichtung ist aus Sicherheitsgründen geschlossen. Starte den CloudGate-Container/die App neu, um sie erneut zu öffnen.",
     "error_already_done": "Es existiert bereits ein Admin-Account. Gehe stattdessen zur Login-Seite.",
     "window_closed_title": "Einrichtung geschlossen",

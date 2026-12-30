@@ -22,6 +22,8 @@ import {
 } from '@tabler/icons-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ApiError } from '../api/client.js';
+import { isUpdateRunning } from '../api/update-outcome.js';
 import {
 	type UpdateStatus,
 	useCheckUpdates,
@@ -30,7 +32,7 @@ import {
 	useUpdateStatus,
 } from '../api/updates.js';
 import { useConfirm } from '../components/ConfirmProvider.js';
-import { shouldShowModalForStatus, UpdateProgressModal } from '../components/UpdateProgressModal.js';
+import { UpdateProgressModal } from '../components/UpdateProgressModal.js';
 
 function stateColor(s: UpdateStatus['state']): string {
 	switch (s) {
@@ -58,6 +60,7 @@ export function UpdatesPage() {
 	const [modalOpen, setModalOpen] = useState(false);
 	const [modalTarget, setModalTarget] = useState<string | null>(null);
 	const [modalStarting, setModalStarting] = useState<string | null>(null);
+	const [installError, setInstallError] = useState<string | null>(null);
 	const { data, isLoading } = useUpdateStatus({ refetchInterval: modalOpen ? 2_000 : 30_000 });
 	const check = useCheckUpdates();
 	const install = useInstallUpdate();
@@ -65,7 +68,7 @@ export function UpdatesPage() {
 
 	// Auto-open modal if the backend reports an install is already in flight
 	// (e.g. user navigated to /updates mid-update from elsewhere).
-	if (!modalOpen && shouldShowModalForStatus(data) && data?.target_version && data?.current_version) {
+	if (!modalOpen && isUpdateRunning(data) && data?.target_version && data?.current_version) {
 		setModalTarget(data.target_version);
 		setModalStarting(data.current_version);
 		setModalOpen(true);
@@ -88,16 +91,19 @@ export function UpdatesPage() {
 			}))
 		)
 			return;
-		// Open the progress modal *before* the install RPC returns — the RPC
-		// resolves quickly (it spawns a detached child) and we want the SSE
-		// subscription up before backend events start firing.
+		// Open the progress modal before the install request returns: that only
+		// happens once the archive is downloaded and verified.
+		setInstallError(null);
 		setModalTarget(data.latest_version);
 		setModalStarting(data.current_version);
 		setModalOpen(true);
 		try {
 			await install.mutateAsync(data.latest_version);
 		} catch (err) {
-			notifications.show({ color: 'red', message: (err as Error).message });
+			// Only an answer from the backend itself means the install did not
+			// happen. A proxy timeout (a tunnel gives up after 100 s, a slow
+			// download takes longer) says nothing — the modal keeps following.
+			if (err instanceof ApiError && err.code !== 'HTTP_ERROR') setInstallError(err.message);
 		}
 	};
 
@@ -129,6 +135,7 @@ export function UpdatesPage() {
 					onClose={() => setModalOpen(false)}
 					targetVersion={modalTarget}
 					startingVersion={modalStarting}
+					installError={installError}
 				/>
 			)}
 

@@ -20,3 +20,14 @@ const SECRET_QUERY_PARAMS =
 export function redactQuerySecrets(url: string): string {
 	return url.replace(SECRET_QUERY_PARAMS, '$1[redacted]');
 }
+
+/**
+ * pino-http request serializer. The standard one also logs Express's parsed
+ * query and params, which repeats every credential the URL was just cleared of.
+ */
+export function serialiseRequest<T extends { url?: string; query?: unknown; params?: unknown }>(req: T): T {
+	if (typeof req.url === 'string') req.url = redactQuerySecrets(req.url);
+	req.query = undefined;
+	req.params = undefined;
+	return req;
+}

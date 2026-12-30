@@ -4,7 +4,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { isPrivateIp, isPrivateNetworkRequest } from '../src/services/network-origin.js';
+import { isLocalHostName, isPrivateIp, isPrivateNetworkRequest } from '../src/services/network-origin.js';
 
 describe('isPrivateIp', () => {
 	const privateCases: [string, string][] = [
@@ -61,14 +61,18 @@ describe('isPrivateNetworkRequest', () => {
 
 	it('allows a LAN request forwarded through the container-local nginx', () => {
 		expect(
-			isPrivateNetworkRequest({ ip: '192.168.1.50', xForwardedFor: '192.168.1.50', cfConnectingIp: undefined })
+			isPrivateNetworkRequest({
+				ip: '192.168.1.50',
+				xForwardedFor: '192.168.1.50',
+				cfConnectingIp: undefined,
+			})
 		).toBe(true);
 	});
 
 	it('rejects when req.ip resolves to a public address', () => {
-		expect(isPrivateNetworkRequest({ ip: '8.8.8.8', xForwardedFor: undefined, cfConnectingIp: undefined })).toBe(
-			false
-		);
+		expect(
+			isPrivateNetworkRequest({ ip: '8.8.8.8', xForwardedFor: undefined, cfConnectingIp: undefined })
+		).toBe(false);
 	});
 
 	it('rejects any request carrying CF-Connecting-IP, even from a private req.ip', () => {
@@ -99,7 +103,34 @@ describe('isPrivateNetworkRequest', () => {
 
 	it('handles an array-valued header (Node can deliver headers this way)', () => {
 		expect(
-			isPrivateNetworkRequest({ ip: '127.0.0.1', xForwardedFor: ['10.0.0.5', '127.0.0.1'], cfConnectingIp: undefined })
+			isPrivateNetworkRequest({
+				ip: '127.0.0.1',
+				xForwardedFor: ['10.0.0.5', '127.0.0.1'],
+				cfConnectingIp: undefined,
+			})
 		).toBe(true);
 	});
+});
+
+describe('isLocalHostName', () => {
+	it.each([
+		'192.168.1.10',
+		'192.168.1.10:8080',
+		'[fd00::1]:8080',
+		'localhost:8080',
+		'umbrel.local',
+		'truenas',
+		'cg.home.arpa:8080',
+		'nas.tail1234.ts.net',
+	])('accepts %s', (host) => expect(isLocalHostName(host)).toBe(true));
+
+	// Names a web page can own — what a DNS-rebinding request arrives with.
+	it.each([
+		'evil.example.com',
+		'evil.example.com:8080',
+		'local.evil.com',
+		'192.168.1.10.evil.com',
+		'',
+		undefined,
+	])('refuses %s', (host) => expect(isLocalHostName(host)).toBe(false));
 });

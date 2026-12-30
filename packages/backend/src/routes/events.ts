@@ -17,6 +17,7 @@
 import { Router, type Router as RouterType } from 'express';
 import { childLogger } from '../logger.js';
 import { requireAuth } from '../middleware/auth.js';
+import { apiKeyExists } from '../services/api-keys.js';
 import {
 	findUserById,
 	issueSseTicket,
@@ -34,7 +35,7 @@ eventsRouter.post('/ticket', requireAuth, async (req, res) => {
 		res.status(500).json({ error: 'User missing on authenticated request', code: 'INTERNAL' });
 		return;
 	}
-	res.json({ ticket: await issueSseTicket(req.user.id) });
+	res.json({ ticket: await issueSseTicket(req.user.id, req.apiKey?.id) });
 });
 
 eventsRouter.get('/', async (req, res) => {
@@ -45,11 +46,17 @@ eventsRouter.get('/', async (req, res) => {
 		res.status(401).json({ error: 'Missing token', code: 'UNAUTHENTICATED' });
 		return;
 	}
+	let stillValid: () => Promise<boolean>;
 	try {
-		const claims = headerToken ? await verifyAccessToken(headerToken) : null;
-		const sub = claims ? claims.sub : (await verifySseTicket(ticket as string)).sub;
-		const user = await findUserById(Number.parseInt(sub, 10));
-		if (!user || (claims && isTokenRevoked(claims, user)) || user.must_change_password) {
+		const claims: { sub: string; iat?: number; key_id?: number } = headerToken
+			? await verifyAccessToken(headerToken)
+			: await verifySseTicket(ticket as string);
+		stillValid = async () => {
+			const user = await findUserById(Number.parseInt(claims.sub, 10));
+			if (!user || isTokenRevoked(claims, user) || user.must_change_password) return false;
+			return !claims.key_id || (await apiKeyExists(claims.key_id));
+		};
+		if (!(await stillValid())) {
 			res.status(401).json({ error: 'User not found or token revoked', code: 'UNAUTHENTICATED' });
 			return;
 		}
@@ -62,5 +69,5 @@ eventsRouter.get('/', async (req, res) => {
 	const topicsParam = typeof req.query.topics === 'string' ? req.query.topics : null;
 	const topics = topicsParam ? (topicsParam.split(',').filter(Boolean) as EventTopic[]) : undefined;
 
-	subscribe(res, { ...(topics ? { topics } : {}) });
+	subscribe(res, { stillValid, ...(topics ? { topics } : {}) });
 });

@@ -116,9 +116,10 @@ export async function issueAccessToken(
 const SSE_TICKET_TTL = '60s';
 const SSE_AUDIENCE = 'cloudgate-sse';
 
-export async function issueSseTicket(userId: number): Promise<string> {
+/** `apiKeyId`: the API key that asked for the ticket, so revoking the key ends the stream too. */
+export async function issueSseTicket(userId: number, apiKeyId?: number): Promise<string> {
 	const key = loadJwtKey();
-	return new SignJWT({ sub: String(userId) })
+	return new SignJWT({ sub: String(userId), ...(apiKeyId ? { key_id: apiKeyId } : {}) })
 		.setProtectedHeader({ alg: 'HS256' })
 		.setIssuedAt()
 		.setIssuer(ISSUER)
@@ -127,14 +128,20 @@ export async function issueSseTicket(userId: number): Promise<string> {
 		.sign(key);
 }
 
-export async function verifySseTicket(token: string): Promise<{ sub: string }> {
+export async function verifySseTicket(
+	token: string
+): Promise<{ sub: string; iat?: number; key_id?: number }> {
 	const key = loadJwtKey();
 	const { payload } = await jwtVerify(token, key, {
 		issuer: ISSUER,
 		audience: SSE_AUDIENCE,
 	});
 	if (typeof payload.sub !== 'string') throw new Error('SSE ticket has no subject');
-	return { sub: payload.sub };
+	return {
+		sub: payload.sub,
+		iat: payload.iat,
+		key_id: typeof payload.key_id === 'number' ? payload.key_id : undefined,
+	};
 }
 
 export async function verifyAccessToken(token: string): Promise<JwtClaims> {
@@ -176,7 +183,7 @@ export interface DbUser {
  * fresh token handed out by the password-change request itself, which is the
  * worse trade: it would log the user out of the session they are actively using.
  */
-export function isTokenRevoked(claims: JwtClaims, user: DbUser): boolean {
+export function isTokenRevoked(claims: { iat?: number }, user: DbUser): boolean {
 	if (!user.tokens_valid_after) return false;
 	const revokedAt = Date.parse(user.tokens_valid_after);
 	if (Number.isNaN(revokedAt)) return false;

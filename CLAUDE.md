@@ -101,7 +101,8 @@ Read this before the manifest section below, which describes a design that is
   without that key verify a signature only if one is present. The key is
   committed (from v0.10.2) and CI signs with the `GPG_PRIVATE_KEY` /
   `GPG_PASSPHRASE` secrets; `release.yml` refuses to publish an unsigned
-  release. Never remove those secrets or replace the key without a plan:
+  release. Signing runs in its own job that executes no npm code; keep it
+  that way. Never remove those secrets or replace the key without a plan:
   installs carrying the old key refuse updates signed with anything else.
 - The target version must match a strict SemVer pattern, checked in the API,
   in the updater, and again in `docker/apply-update.sh`.

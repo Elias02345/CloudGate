@@ -135,66 +135,6 @@ jobs:
             > cloudgate-${{ steps.version.outputs.tag }}.tar.gz.sha256
           cat cloudgate-${{ steps.version.outputs.tag }}.tar.gz.sha256
 
-      # GPG signing is OPTIONAL — release succeeds without it, but the updater
-      # will warn unsigned downloads. Set the GPG_PRIVATE_KEY + GPG_PASSPHRASE
-      # secrets to enable signed releases. IMPORTANT: once docker/keys/release.pub
-      # is committed, every image built from then on REQUIRES signed updates
-      # (services/updater.ts signatureRequired) — never ship the key without
-      # these secrets, or updates from those images will refuse to install.
-      - name: Check for GPG secrets
-        id: gpg
-        env:
-          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
-        run: |
-          if [ -n "$GPG_PRIVATE_KEY" ]; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-            echo "GPG signing enabled"
-          elif [ -f docker/keys/release.pub ]; then
-            echo "::error::docker/keys/release.pub is committed, so installs built from it require signed updates — but GPG_PRIVATE_KEY is not set. Refusing to publish an unsigned release."
-            exit 1
-          else
-            echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::GPG_PRIVATE_KEY secret not set — release will be unsigned"
-          fi
-
-      - name: Import GPG key
-        if: steps.gpg.outputs.available == 'true'
-        env:
-          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
-        run: |
-          echo "$GPG_PRIVATE_KEY" | gpg --batch --import
-          gpg --list-secret-keys
-
-      # The signature is published as .tar.gz.ASC, deliberately not .sig:
-      # updaters up to v0.10.1 download a .sig when one exists and then abort
-      # because their image has no key to check it with — publishing a .sig
-      # would break in-app updates on every older install. They ignore .asc,
-      # update with SHA256 as before, and enforce signatures from v0.10.2 on.
-      - name: Sign release artifact
-        if: steps.gpg.outputs.available == 'true'
-        env:
-          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
-        run: |
-          gpg --batch --yes --pinentry-mode loopback \
-            --passphrase "$GPG_PASSPHRASE" \
-            --detach-sign --armor \
-            --output cloudgate-${{ steps.version.outputs.tag }}.tar.gz.asc \
-            cloudgate-${{ steps.version.outputs.tag }}.tar.gz
-
-      # Every install from v0.10.2 on checks updates against the committed
-      # public key. Prove this signature verifies with exactly that key — a
-      # wrong secret here would otherwise ship releases nobody can install.
-      - name: Verify signature against the committed release key
-        if: steps.gpg.outputs.available == 'true'
-        run: |
-          set -e
-          home="$(mktemp -d)"; chmod 700 "$home"
-          gpg --homedir "$home" --batch --import docker/keys/release.pub
-          gpg --homedir "$home" --batch --verify \
-            cloudgate-${{ steps.version.outputs.tag }}.tar.gz.asc \
-            cloudgate-${{ steps.version.outputs.tag }}.tar.gz
-          rm -rf "$home"
-
       - name: Upload release artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -202,15 +142,75 @@ jobs:
           path: |
             cloudgate-${{ steps.version.outputs.tag }}.tar.gz
             cloudgate-${{ steps.version.outputs.tag }}.tar.gz.sha256
-            cloudgate-${{ steps.version.outputs.tag }}.tar.gz.asc
-          if-no-files-found: ignore # .asc is optional (no GPG secrets configured)
+          if-no-files-found: error
+          retention-days: 7
+
+  # A job of its own: every installation trusts this key, so it must never be
+  # on a machine that also runs npm packages (install scripts, build, tests).
+  # Nothing from the repository or the tarball is executed here.
+  #
+  # Every install from v0.10.2 on REQUIRES signed updates, so a missing key
+  # stops the release instead of publishing something nobody can install.
+  sign:
+    name: Sign release artifact
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      ARCHIVE: cloudgate-${{ needs.preflight.outputs.tag }}.tar.gz
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-artifacts
+
+      # Published as .tar.gz.ASC, deliberately not .sig: updaters up to v0.10.1
+      # download a .sig when one exists and then abort because their image has
+      # no key to check it with. They ignore .asc and update with SHA256.
+      - name: Sign
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GPG_PRIVATE_KEY" ]; then
+            echo "::error::GPG_PRIVATE_KEY is not set, but installations require signed updates. Refusing to publish an unsigned release."
+            exit 1
+          fi
+          sha256sum -c "$ARCHIVE.sha256"
+          GNUPGHOME="$(mktemp -d)"; export GNUPGHOME
+          trap 'gpgconf --kill all || true; rm -rf "$GNUPGHOME"' EXIT
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          printf '%s' "$GPG_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback \
+            --passphrase-fd 0 --detach-sign --armor --output "$ARCHIVE.asc" "$ARCHIVE"
+
+      # Prove the signature verifies with exactly the key installations carry.
+      - name: Verify signature against the committed release key
+        run: |
+          set -euo pipefail
+          home="$(mktemp -d)"; chmod 700 "$home"
+          gpg --homedir "$home" --batch --import docker/keys/release.pub
+          gpg --homedir "$home" --batch --verify "$ARCHIVE.asc" "$ARCHIVE"
+
+      - name: Upload signature
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-signature
+          path: ${{ env.ARCHIVE }}.asc
+          if-no-files-found: error
           retention-days: 7
 
   # Builds and pushes the version-tagged image only. :latest / :main are
   # promoted from this exact, verified digest below — never built twice.
   image:
     name: Build & push image
-    needs: preflight
+    needs: [preflight, sign]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -246,8 +246,9 @@ jobs:
           # image reports its release without being started.
           build-args: |
             CLOUDGATE_VERSION=${{ needs.preflight.outputs.version }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # No build cache: a cached apt layer would ship Debian packages from
+          # whenever it was first built, without their security updates.
+          no-cache: true
           # SLSA build provenance (which workflow, commit and inputs built the
           # image) and an SBOM, attached to the image index as attestations —
           # verifiable independently of the GitHub account that pushed it.
@@ -276,7 +277,7 @@ jobs:
   # Same GitHub Release contract as before (same files, generate_release_notes).
   release:
     name: Publish GitHub Release
-    needs: [preflight, image]
+    needs: [preflight, sign, image]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -288,6 +289,11 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-artifacts
+
+      - name: Download signature
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-signature
 
       - name: Create GitHub Release
         id: create_release

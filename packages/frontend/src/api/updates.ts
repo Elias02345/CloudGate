@@ -117,6 +117,11 @@ export async function fetchUpdateLog(lines = 300): Promise<UpdateLogResponse> {
 	return api<UpdateLogResponse>(`/updates/log?lines=${lines}`);
 }
 
+/** One-shot status read, for callers that do their own polling. */
+export function fetchUpdateStatus(): Promise<UpdateStatus> {
+	return api<UpdateStatus>('/updates');
+}
+
 /**
  * Latest .last-update-*.json marker. 404 when no update has run yet.
  */
